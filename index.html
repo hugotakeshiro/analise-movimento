@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Análise de série por vídeo</title>
+<meta name="claude:search" content="Ferramenta que analisa no próprio aparelho um vídeo de uma série de exercício filmada de perfil. Conta as repetições, estima a flexão do joelho ou do cotovelo, o tempo de descida e de subida e a perda de ritmo ao longo da série, e gera um resumo para copiar. Parecida com apps de contagem de repetições por visão computacional.">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: clínico e direto, como uma ficha de avaliação de fisioterapia.
+   IDEA: a ficha de avaliação cinemática que o fisio entrega depois da série.
+   PICTURE: o próprio vídeo com o esqueleto desenhado e a curva do ângulo, grande.
+   COLOUR and TYPE: fundo claro esverdeado, tinta quase preta, coral para o ângulo; Archivo + Inter.
+   LAYOUT: título curto, controles em uma coluna, depois vídeo e curva ocupando a largura. */
+:root{color-scheme:light dark;--bg:light-dark(#f1f5f2,#0d1412);--card:light-dark(#ffffff,#16201d);--ink:light-dark(#0f1a17,#e8efec);--mut:light-dark(#53625d,#9fb0aa);--line:light-dark(#d5dfdb,#2a3833);--acc:#ff5a36;--sup:light-dark(#0f766e,#3cc7b5)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(22px,4vw,48px) max(5vw,16px);max-width:1100px;margin:0 auto}
+h1,h2{font-family:Archivo,Inter,sans-serif;line-height:1.08;text-wrap:balance;margin:0}
+h1{font-size:clamp(30px,5vw,44px)}h2{font-size:22px;margin-bottom:10px}
+.lead{color:var(--mut);max-width:62ch;margin:10px 0 0}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:clamp(16px,3vw,24px);margin-top:18px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 14px}
+.chip{min-height:44px;padding:0 16px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--ink);font:500 15px Inter,sans-serif;cursor:pointer}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.go{display:inline-flex;align-items:center;justify-content:center;min-height:52px;padding:0 22px;border-radius:12px;background:var(--acc);color:#fff;font:600 17px Inter,sans-serif;cursor:pointer;border:0}
+.go:focus-visible,.chip:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid var(--sup);outline-offset:2px}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+input[type=text]{font:16px Inter,sans-serif;min-height:44px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);width:min(320px,100%)}
+label.f{display:block;font-weight:500;margin:6px 0 4px}
+.how{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:20px;align-items:center}
+.how ul{margin:0;padding-left:20px;color:var(--mut)}.how li{margin:4px 0}
+.how svg{width:100%;height:auto;max-height:240px}
+.stage{display:grid;grid-template-columns:minmax(0,0.8fr) minmax(0,1.2fr);gap:18px;align-items:start}
+canvas#cv{width:100%;height:auto;border-radius:12px;background:#000;display:block}
+.bar{height:8px;border-radius:9px;background:var(--line);overflow:hidden;margin:10px 0 4px}.bar i{display:block;height:100%;width:0;background:var(--sup)}
+.small{font-size:14px;color:var(--mut)}
+.big{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.big div{border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.big b{display:block;font:700 clamp(26px,5vw,36px)/1.1 Archivo,sans-serif}
+.big span{font-size:13px;color:var(--mut)}
+.fig{position:relative;height:220px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+table{width:100%;border-collapse:collapse;font-size:15px;margin-top:12px}
+th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}th:first-child,td:first-child{text-align:left}
+th{font-weight:600;color:var(--mut);font-size:13px}
+textarea{width:100%;min-height:170px;font:14px/1.5 ui-monospace,Menlo,monospace;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:10px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px}
+.sec{min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--ink);background:transparent;color:var(--ink);font:600 15px Inter,sans-serif;cursor:pointer}
+.warn{color:var(--acc);font-weight:500}
+[hidden]{display:none!important}
+@media(max-width:700px){.how,.stage{grid-template-columns:minmax(0,1fr)}.big{grid-template-columns:repeat(3,minmax(0,1fr))}.big b{font-size:24px}}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style>
+</head>
+<body>
+<div class="band">
+  <h1>Análise da série por vídeo</h1>
+  <p class="lead">Filme a série de perfil e escolha o vídeo. A análise roda neste aparelho: o vídeo não é enviado para lugar nenhum. No fim você manda só o resumo em texto para o Hugo.</p>
+
+  <div class="panel">
+    <h2>1. Exercício</h2>
+    <div class="chips" id="ex"></div>
+    <label class="f" for="nome">Nome (opcional)</label>
+    <input type="text" id="nome" autocomplete="name" placeholder="Ex.: Maria">
+    <div class="how" style="margin-top:18px">
+      <div>
+        <h2>2. Como filmar</h2>
+        <ul>
+          <li>Celular parado, de lado para você, na altura do quadril.</li>
+          <li>Corpo inteiro no quadro, a uns 2 a 3 metros.</li>
+          <li>Boa luz e roupa que deixe ver joelho e cotovelo.</li>
+          <li>De 3 a 15 repetições, até uns 60 segundos.</li>
+        </ul>
+      </div>
+      <svg viewBox="0 0 320 200" role="img" aria-label="Pessoa agachando de perfil e um celular num apoio ao lado, na altura do quadril">
+        <line x1="10" y1="182" x2="310" y2="182" stroke="currentColor" stroke-opacity=".25" stroke-width="2"/>
+        <g stroke="currentColor" stroke-width="7" stroke-linecap="round" fill="none">
+          <circle cx="88" cy="44" r="13" fill="currentColor" stroke="none"/>
+          <path d="M92 60 L80 112"/><path d="M80 112 L122 122"/><path d="M122 122 L104 180"/>
+          <path d="M90 70 L130 86"/>
+        </g>
+        <g stroke="#ff5a36" stroke-width="3" fill="none"><path d="M112 117 A16 16 0 0 1 116 138"/></g>
+        <text x="128" y="140" font-size="14" fill="#ff5a36" font-family="Inter">ângulo</text>
+        <path d="M268 112 L190 112" stroke="currentColor" stroke-opacity=".4" stroke-width="2" stroke-dasharray="5 6"/>
+        <rect x="262" y="88" width="22" height="42" rx="5" fill="currentColor"/>
+        <path d="M273 130 L262 182 M273 130 L284 182" stroke="currentColor" stroke-width="3"/>
+        <text x="236" y="76" font-size="13" fill="currentColor" font-family="Inter">2 a 3 m</text>
+      </svg>
+    </div>
+    <div class="row" style="margin-top:16px">
+      <label class="go" for="file">3. Escolher ou gravar vídeo</label>
+      <input type="file" id="file" accept="video/*">
+      <span class="small" id="ready">Carregando o modelo de pose…</span>
+    </div>
+  </div>
+
+  <div class="panel" id="work" hidden>
+    <div class="stage">
+      <div>
+        <canvas id="cv" width="360" height="640"></canvas>
+        <div class="bar"><i id="prog"></i></div>
+        <div class="small" id="pstat">Analisando…</div>
+      </div>
+      <div id="res" hidden>
+        <div class="big">
+          <div><b id="kReps">0</b><span>repetições</span></div>
+          <div><b id="kAng">–</b><span id="kAngL">flexão máx. média</span></div>
+          <div><b id="kLoss">–</b><span>subida mais lenta no fim</span></div>
+        </div>
+        <div class="fig"><svg id="chart" aria-label="Curva do ângulo ao longo do vídeo"></svg></div>
+        <p class="small">Curva da flexão ao longo do vídeo. Faixas sombreadas são as repetições contadas.</p>
+      </div>
+    </div>
+    <div id="res2" hidden>
+      <div style="overflow-x:auto"><table id="tbl"></table></div>
+      <h2 style="margin-top:20px">Resumo para enviar</h2>
+      <textarea id="sum" readonly></textarea>
+      <div class="row">
+        <button class="go" id="sendBot" type="button" hidden>Enviar ao bot</button>
+        <button class="go" id="sendTg" type="button">Enviar no Telegram</button>
+        <a class="sec" id="sendWa" href="#" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;text-decoration:none">Enviar no WhatsApp</a>
+        <button class="sec" id="copy" type="button">Copiar resumo</button>
+      </div>
+      <p class="small" id="cmsg"></p>
+      <p class="small">Estimativa feita com uma câmera só: o ângulo pode errar de 3 a 11 graus e só é confiável filmando de perfil. Não substitui a avaliação presencial.</p>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+{
+const EX = [
+  {id:'agacha', nome:'Agachamento', junta:'joelho', pts:[[23,25,27],[24,26,28]], flexa:'descida', estende:'subida', tronco:true},
+  {id:'rosca', nome:'Rosca de bíceps', junta:'cotovelo', pts:[[11,13,15],[12,14,16]], flexa:'subida', estende:'descida'},
+  {id:'flexao', nome:'Flexão de braço', junta:'cotovelo', pts:[[11,13,15],[12,14,16]], flexa:'descida', estende:'subida'},
+  {id:'stiff', nome:'Levantamento terra / stiff', junta:'quadril', pts:[[11,23,25],[12,24,26]], flexa:'descida', estende:'subida'}
+];
+let ex = EX[0], landmarker = null, payload = null;
+const tg = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData !== undefined && window.Telegram.WebApp.platform !== 'unknown' ? window.Telegram.WebApp : null;
+const params = new URLSearchParams(location.search);
+if (tg) { try { tg.ready(); tg.expand(); if (tg.colorScheme) document.documentElement.dataset.theme = tg.colorScheme; } catch (e) {} }
+const viaTeclado = !!tg && params.get('envio') === 'bot';
+const $ = id => document.getElementById(id);
+const exBox = $('ex');
+exBox.innerHTML = EX.map(e => `<button class="chip" type="button" data-id="${e.id}" aria-pressed="${e===ex}">${e.nome}</button>`).join('');
+exBox.addEventListener('click', ev => {
+  const b = ev.target.closest('button'); if (!b) return;
+  ex = EX.find(e => e.id === b.dataset.id);
+  for (const c of exBox.children) c.setAttribute('aria-pressed', c === b);
+});
+
+const ready = $('ready');
+async function load() {
+  try {
+    const { PoseLandmarker } = await import('./vision_bundle.mjs');
+    const buf = new Uint8Array(await (await fetch('./pose_landmarker_lite.task')).arrayBuffer());
+    const fs = { wasmLoaderPath: new URL('./wasm/vision_wasm_internal.js', location.href).href, wasmBinaryPath: new URL('./wasm/vision_wasm_internal.wasm', location.href).href };
+    landmarker = await PoseLandmarker.createFromOptions(fs, { baseOptions: { modelAssetBuffer: buf, delegate: 'CPU' }, runningMode: 'VIDEO', numPoses: 1 });
+    ready.textContent = 'Pronto para analisar.';
+  } catch (e) {
+    ready.innerHTML = '<span class="warn">Não consegui carregar o modelo neste aparelho.</span> ' + String(e && e.message || e).replace(/[<>&]/g, '');
+  }
+}
+const loading = load();
+
+function ang(a, b, c, W, H) {
+  const v1x = (a.x - b.x) * W, v1y = (a.y - b.y) * H, v2x = (c.x - b.x) * W, v2y = (c.y - b.y) * H;
+  const d = Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y); if (!d) return null;
+  return Math.acos(Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / d))) * 180 / Math.PI;
+}
+const pct = (arr, p) => { const s = arr.slice().sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
+const fmt = (n, d = 0) => n == null || isNaN(n) ? '–' : n.toLocaleString('pt-BR', { maximumFractionDigits: d, minimumFractionDigits: d });
+
+$('file').addEventListener('change', async ev => {
+  const f = ev.target.files[0]; if (!f) return;
+  $('work').hidden = false; $('res').hidden = true; $('res2').hidden = true;
+  $('pstat').textContent = 'Preparando o modelo…';
+  await loading;
+  if (!landmarker) { $('pstat').textContent = 'O modelo não carregou, então não dá para analisar aqui.'; return; }
+  analyse(f, ex);
+});
+
+async function analyse(file, E) {
+  const video = document.createElement('video');
+  video.muted = true; video.playsInline = true; video.preload = 'auto';
+  video.src = URL.createObjectURL(file);
+  await new Promise((ok, no) => { video.onloadeddata = ok; video.onerror = () => no(new Error('vídeo')); }).catch(() => null);
+  if (!video.videoWidth) { $('pstat').textContent = 'Não consegui abrir esse vídeo. Tente gravar de novo em MP4.'; return; }
+  const W = video.videoWidth, H = video.videoHeight, cv = $('cv'), ctx = cv.getContext('2d');
+  const scale = Math.min(1, 720 / Math.max(W, H)); cv.width = Math.round(W * scale); cv.height = Math.round(H * scale);
+  const dur = Math.min(video.duration || 0, 90), step = 1 / 15, frames = [];
+  let ts = 0;
+  for (let t = 0; t < dur; t += step) {
+    video.currentTime = t;
+    await new Promise(ok => { const h = () => { video.removeEventListener('seeked', h); ok(); }; video.addEventListener('seeked', h); setTimeout(ok, 1500); });
+    ts += 67;
+    const r = landmarker.detectForVideo(video, ts);
+    const lm = r.landmarks && r.landmarks[0];
+    ctx.drawImage(video, 0, 0, cv.width, cv.height);
+    const fr = { t };
+    if (lm) {
+      E.pts.forEach((p, s) => { const v = Math.min(...p.map(i => lm[i].visibility ?? 1)); fr['a' + s] = ang(lm[p[0]], lm[p[1]], lm[p[2]], W, H); fr['v' + s] = v; });
+      if (E.tronco) { const sh = lm[11], hp = lm[23], sh2 = lm[12], hp2 = lm[24]; fr.tr = [Math.atan2(Math.abs((sh.x - hp.x) * W), Math.abs((hp.y - sh.y) * H)), Math.atan2(Math.abs((sh2.x - hp2.x) * W), Math.abs((hp2.y - sh2.y) * H))].map(x => x * 180 / Math.PI); }
+      const s = (fr.v0 || 0) >= (fr.v1 || 0) ? 0 : 1, p = E.pts[s];
+      ctx.strokeStyle = '#ff5a36'; ctx.lineWidth = Math.max(3, cv.width / 120); ctx.lineCap = 'round';
+      ctx.beginPath(); p.forEach((i, k) => { const x = lm[i].x * cv.width, y = lm[i].y * cv.height; k ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke();
+      ctx.fillStyle = '#fff'; p.forEach(i => { ctx.beginPath(); ctx.arc(lm[i].x * cv.width, lm[i].y * cv.height, ctx.lineWidth, 0, 7); ctx.fill(); });
+      if (fr['a' + s] != null) { ctx.font = `600 ${Math.round(cv.width / 14)}px Inter`; ctx.fillStyle = '#fff'; ctx.fillText(`${Math.round(180 - fr['a' + s])}°`, lm[p[1]].x * cv.width + 12, lm[p[1]].y * cv.height); }
+    }
+    frames.push(fr);
+    $('prog').style.width = (100 * t / dur).toFixed(1) + '%';
+    $('pstat').textContent = `Analisando… ${Math.round(100 * t / dur)}%`;
+  }
+  $('prog').style.width = '100%';
+  URL.revokeObjectURL(video.src);
+  report(frames, E);
+}
+
+function report(frames, E) {
+  const vis = s => frames.reduce((a, f) => a + (f['v' + s] || 0), 0);
+  const side = vis(0) >= vis(1) ? 0 : 1, sideName = side === 0 ? 'esquerdo' : 'direito';
+  let raw = frames.map(f => (f['v' + side] || 0) > 0.5 && f['a' + side] != null ? 180 - f['a' + side] : null);
+  for (let i = 0; i < raw.length; i++) if (raw[i] == null) { let j = i; while (j < raw.length && raw[j] == null) j++; const a = raw[i - 1], b = raw[j]; if (j - i <= 6 && a != null && b != null) for (let k = i; k < j; k++) raw[k] = a + (b - a) * (k - i + 1) / (j - i + 1); i = j; }
+  const y = raw.map((v, i) => { if (v == null) return null; let s = 0, n = 0; for (let k = i - 2; k <= i + 2; k++) if (raw[k] != null) { s += raw[k]; n++; } return s / n; });
+  const ok = y.filter(v => v != null);
+  if (ok.length < 15) { $('pstat').innerHTML = '<span class="warn">Não achei o corpo com clareza.</span> Filme de perfil, com o corpo inteiro no quadro e boa luz.'; return; }
+  const lo = pct(ok, 0.1), hi = pct(ok, 0.9), rng = hi - lo, up = lo + 0.7 * rng, dn = lo + 0.3 * rng, calm = lo + 0.12 * rng;
+  const reps = []; let st = 'rest', tRest = frames[0].t, peak = null;
+  y.forEach((v, i) => {
+    if (v == null) return; const t = frames[i].t;
+    if (st === 'rest') { if (v <= calm) tRest = t; if (v >= up) { st = 'flex'; peak = { v, t, i }; } }
+    else { if (v > peak.v) peak = { v, t, i }; if (v <= dn) { let j = i; while (j < y.length - 1 && (y[j] == null || y[j] > calm) && frames[j].t - t < 1.5) j++; reps.push({ ini: tRest, pico: peak.t, fim: frames[j].t, max: peak.v, tr: E.tronco ? frames[peak.i].tr?.[side] : null }); st = 'rest'; tRest = t; } }
+  });
+  if (rng < 20) reps.length = 0;
+  reps.forEach(r => { r.flex = r.pico - r.ini; r.ext = r.fim - r.pico; });
+  const conc = r => E.estende === 'subida' ? r.ext : r.flex;
+  const mean = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+  const loss = reps.length >= 3 ? (mean(reps.slice(-2).map(conc)) / mean(reps.slice(0, 2).map(conc)) - 1) * 100 : null;
+  $('pstat').textContent = reps.length ? `Lado analisado: ${sideName} (o mais visível).` : 'Não contei repetições claras. Confira se o vídeo está de perfil e com o movimento completo.';
+  $('res').hidden = false; $('res2').hidden = !reps.length;
+  $('kReps').textContent = reps.length;
+  $('kAng').textContent = reps.length ? fmt(mean(reps.map(r => r.max))) + '°' : '–';
+  $('kAngL').textContent = `flexão máx. do ${E.junta}`;
+  $('kLoss').textContent = loss == null ? '–' : (loss >= 0 ? '+' : '') + fmt(loss) + '%';
+  draw(frames, y, reps);
+  const cName = E.estende === 'subida' ? E.estende : E.flexa;
+  $('tbl').innerHTML = `<thead><tr><th>Rep.</th><th>Flexão máx.</th><th>${E.flexa} (s)</th><th>${E.estende} (s)</th>${E.tronco ? '<th>Tronco</th>' : ''}</tr></thead><tbody>` +
+    reps.map((r, i) => `<tr><td>${i + 1}</td><td>${fmt(r.max)}°</td><td>${fmt(r.flex, 1)}</td><td>${fmt(r.ext, 1)}</td>${E.tronco ? `<td>${fmt(r.tr)}°</td>` : ''}</tr>`).join('') + '</tbody>';
+  const nome = $('nome').value.trim(), hoje = new Date().toLocaleDateString('pt-BR');
+  const mx = reps.map(r => r.max);
+  $('sum').value = [
+    `${E.nome}${nome ? ' – ' + nome : ''} – ${hoje}`,
+    `Repetições: ${reps.length}`,
+    `Flexão máx. do ${E.junta} (lado ${sideName}): média ${fmt(mean(mx))}° (de ${fmt(Math.min(...mx))}° a ${fmt(Math.max(...mx))}°)`,
+    `Tempo médio: ${E.flexa} ${fmt(mean(reps.map(r => r.flex)), 1)} s, ${E.estende} ${fmt(mean(reps.map(r => r.ext)), 1)} s`,
+    loss == null ? null : `Fase concêntrica (${cName}) nas 2 últimas vs. 2 primeiras: ${(loss >= 0 ? '+' : '') + fmt(loss)}% de tempo`,
+    E.tronco ? `Inclinação média do tronco no fundo: ${fmt(mean(reps.map(r => r.tr).filter(v => v != null)))}°` : null,
+    'Estimativa por vídeo de uma câmera (erro típico de 3 a 11°).'
+  ].filter(Boolean).join('\n');
+  const r1 = n => n == null || isNaN(n) ? null : Math.round(n * 10) / 10;
+  payload = { tipo: 'analise_serie', v: 1, exercicio: E.id, nome: nome || null, data: hoje, lado: sideName, junta: E.junta, reps: reps.slice(0, 40).map(r => ({ max: r1(r.max), [E.flexa]: r1(r.flex), [E.estende]: r1(r.ext), ...(E.tronco ? { tronco: r1(r.tr) } : {}) })), perda_concentrica_pct: r1(loss), resumo: $('sum').value };
+  if (new TextEncoder().encode(JSON.stringify(payload)).length > 4000) delete payload.resumo;
+  $('sendBot').hidden = !viaTeclado;
+  $('sendWa').href = 'https://wa.me/?text=' + encodeURIComponent($('sum').value);
+}
+
+function draw(frames, y, reps) {
+  const s = $('chart');
+  const paint = () => {
+    const W = s.clientWidth, H = s.clientHeight, T = frames[frames.length - 1].t || 1, ok = y.filter(v => v != null);
+    const mn = Math.min(...ok) - 5, mxv = Math.max(...ok) + 5, X = t => 34 + (W - 44) * t / T, Y = v => 10 + (H - 34) * (1 - (v - mn) / (mxv - mn));
+    let d = '', pen = false; y.forEach((v, i) => { if (v == null) { pen = false; return; } d += (pen ? 'L' : 'M') + X(frames[i].t).toFixed(1) + ' ' + Y(v).toFixed(1); pen = true; });
+    const ticks = [mn + 5, (mn + mxv) / 2, mxv - 5].map(v => `<text x="0" y="${Y(v) + 4}" font-size="12" fill="currentColor" opacity=".6">${Math.round(v)}°</text><line x1="34" x2="${W - 10}" y1="${Y(v)}" y2="${Y(v)}" stroke="currentColor" stroke-opacity=".12"/>`).join('');
+    s.innerHTML = reps.map((r, i) => `<rect x="${X(r.ini)}" y="6" width="${Math.max(2, X(r.fim) - X(r.ini))}" height="${H - 28}" fill="var(--sup)" opacity=".13" rx="4"/><text x="${(X(r.ini) + X(r.fim)) / 2}" y="${H - 6}" font-size="12" text-anchor="middle" fill="currentColor" opacity=".7">${i + 1}</text>`).join('') +
+      ticks + `<path d="${d}" fill="none" stroke="#ff5a36" stroke-width="2.5" stroke-linejoin="round"/>`;
+  };
+  if (draw.ro) draw.ro.disconnect();
+  draw.ro = new ResizeObserver(paint); draw.ro.observe(s);
+}
+
+$('sendBot').addEventListener('click', () => {
+  if (!payload || !tg) return;
+  try { tg.sendData(JSON.stringify(payload)); } catch (e) { $('cmsg').textContent = 'Não consegui enviar ao bot. Use Enviar no Telegram ou Copiar resumo.'; }
+});
+$('sendTg').addEventListener('click', () => {
+  const link = 'https://t.me/share/url?url=' + encodeURIComponent($('sum').value);
+  if (tg && tg.openTelegramLink) tg.openTelegramLink(link); else window.open(link, '_blank');
+  $('cmsg').textContent = 'Escolha a conversa com o Hugo e envie.';
+});
+$('copy').addEventListener('click', () => {
+  const t = $('sum').value;
+  navigator.clipboard.writeText(t).then(() => { $('cmsg').textContent = 'Copiado. Cole na conversa com o Hugo.'; })
+    .catch(() => { $('sum').select(); $('cmsg').textContent = 'Texto selecionado: copie pelo menu do aparelho.'; });
+});
+}
+</script>
+</body>
+</html>
