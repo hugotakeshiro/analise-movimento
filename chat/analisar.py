@@ -315,7 +315,9 @@ def achar_reps(t, y, fps):
     amp = np.percentile(v, 95) - np.percentile(v, 5)
     if amp < 15:
         return [], amp
-    yy = np.where(ok, y, np.nanmin(y))           # buracos viram "vale" para não unir repetições
+    # buracos sem detecção: liga por reta (vales falsos partiam uma repetição em duas)
+    idx = np.arange(len(y))
+    yy = np.interp(idx, idx[ok], y[ok])
     picos, props = find_peaks(yy, prominence=max(12.0, 0.35 * amp), distance=max(1, int(0.5 * fps)))
     reps = []
     for n, p in enumerate(picos):

@@ -19,3 +19,9 @@ Estimativa com uma câmera só: o ângulo pode errar de 3 a 11 graus e só é co
 - `chat/analisar.py` + `chat/visual.py`: velocidade da barra em m/s (calibrada pela altura do aluno), perda de velocidade e "vídeo do treinador" com esqueleto e painel lateral. Versão para rodar fora do navegador, com vídeo anotado (esqueleto, arco do ângulo, trajetória), câmera lenta, CSV quadro a quadro, imagem do fundo da 1ª × última repetição e comparação com análise anterior.
 
 Referências de código aberto usadas como guia (nenhum código copiado): Kinovea (kinovea.org), Sports2D (Pagnon & Kim, 2024, *JOSS* 9(101):6849), FormCheck (github.com/ctsc/FormCheck), OpenCap (Uhlrich et al., 2023, *PLOS Comput Biol* 19(10):e1011462).
+
+### Página: velocidade e vídeo do treinador (dez/2026)
+
+- Campo opcional de altura: com ele, a página mede a velocidade em m/s (quadril no agachamento, mão na rosca e no terra/stiff, ombro na flexão), o percurso em cm e a perda de velocidade da repetição mais rápida para a última (Sánchez-Medina & González-Badillo, 2011, *Med Sci Sports Exerc* 43(9):1725-34).
+- "Vídeo do treinador" depois da análise: esqueleto verde-limão (vermelho na repetição com alerta), marcadores 1-2-3, caminho pontilhado da carga, linha de prumo e painel lateral. "Salvar vídeo" grava o resultado no aparelho (MP4 no iPhone; WebM em alguns Android).
+- Correções: buracos de detecção não partem mais uma repetição em duas; parciais no começo/fim do vídeo são descartadas; o tempo do modelo continua crescendo entre vídeos analisados em sequência.
