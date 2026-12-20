@@ -8,3 +8,14 @@ Página que analisa no próprio celular um vídeo de uma série de exercício fi
 - Modelo de pose: MediaPipe Pose Landmarker (lite), rodando no navegador.
 
 Estimativa com uma câmera só: o ângulo pode errar de 3 a 11 graus e só é confiável filmando de perfil.
+
+## Versão 2 (dez/2026)
+
+- Modelo de pose: tenta o *full* do servidor do Google e cai para o *lite* local sem internet boa. O script do chat usa o *heavy* (`models/pose_landmarker_heavy.task`).
+- Sinal limpo com filtro de Hampel (tira saltos do esqueleto) e Butterworth passa-baixa de fase zero a 4 Hz (Winter, *Biomechanics and Motor Control of Human Movement*, 4ª ed., 2009).
+- Contagem por picos com proeminência, com repetições parciais marcadas; fases de descida, pausa e subida; velocidade angular da fase concêntrica e perda de velocidade ao longo da série.
+- Segue uma pessoa só (a maior do vídeo), mesmo com outras pessoas ao fundo.
+- Lado escolhido pela profundidade (o mais perto da câmera); vista da câmera detectada (perfil, oblíqua, frente) com aviso de confiabilidade e ângulo 3D quando não está de perfil.
+- `chat/analisar.py`: versão para rodar fora do navegador, com vídeo anotado (esqueleto, arco do ângulo, trajetória), câmera lenta, CSV quadro a quadro, imagem do fundo da 1ª × última repetição e comparação com análise anterior.
+
+Referências de código aberto usadas como guia (nenhum código copiado): Kinovea (kinovea.org), Sports2D (Pagnon & Kim, 2024, *JOSS* 9(101):6849), FormCheck (github.com/ctsc/FormCheck), OpenCap (Uhlrich et al., 2023, *PLOS Comput Biol* 19(10):e1011462).

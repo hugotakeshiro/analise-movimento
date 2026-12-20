@@ -108,10 +108,10 @@ textarea{width:100%;min-height:170px;font:14px/1.5 ui-monospace,Menlo,monospace;
         <div class="big">
           <div><b id="kReps">0</b><span>repetições</span></div>
           <div><b id="kAng">–</b><span id="kAngL">flexão máx. média</span></div>
-          <div><b id="kLoss">–</b><span>subida mais lenta no fim</span></div>
+          <div><b id="kLoss">–</b><span id="kLossL">perda de velocidade</span></div>
         </div>
         <div class="fig"><svg id="chart" aria-label="Curva do ângulo ao longo do vídeo"></svg></div>
-        <p class="small">Curva da flexão ao longo do vídeo. Faixas sombreadas são as repetições contadas.</p>
+        <p class="small">Curva da flexão ao longo do vídeo (já filtrada). Faixas sombreadas são as repetições contadas; * na tabela = repetição parcial.</p>
       </div>
     </div>
     <div id="res2" hidden>
@@ -138,7 +138,7 @@ const EX = [
   {id:'flexao', nome:'Flexão de braço', junta:'cotovelo', pts:[[11,13,15],[12,14,16]], flexa:'descida', estende:'subida'},
   {id:'stiff', nome:'Levantamento terra / stiff', junta:'quadril', pts:[[11,23,25],[12,24,26]], flexa:'descida', estende:'subida'}
 ];
-let ex = EX[0], landmarker = null, payload = null;
+let ex = EX[0], landmarker = null, payload = null, modeloNome = '';
 const tg = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData !== undefined && window.Telegram.WebApp.platform !== 'unknown' ? window.Telegram.WebApp : null;
 const params = new URLSearchParams(location.search);
 if (tg) { try { tg.ready(); tg.expand(); if (tg.colorScheme) document.documentElement.dataset.theme = tg.colorScheme; } catch (e) {} }
@@ -156,10 +156,17 @@ const ready = $('ready');
 async function load() {
   try {
     const { PoseLandmarker } = await import('./vision_bundle.mjs');
-    const buf = new Uint8Array(await (await fetch('./pose_landmarker_lite.task')).arrayBuffer());
+    // tenta o modelo "full" (mais preciso, ~9 MB) do servidor do Google; sem internet boa, usa o lite daqui
+    let buf = null;
+    try {
+      const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 20000);
+      const r = await fetch('https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task', { signal: ctl.signal });
+      clearTimeout(tm); if (r.ok) { buf = new Uint8Array(await r.arrayBuffer()); modeloNome = 'full'; }
+    } catch (e) {}
+    if (!buf) { buf = new Uint8Array(await (await fetch('./pose_landmarker_lite.task')).arrayBuffer()); modeloNome = 'lite'; }
     const fs = { wasmLoaderPath: new URL('./wasm/vision_wasm_internal.js', location.href).href, wasmBinaryPath: new URL('./wasm/vision_wasm_internal.wasm', location.href).href };
-    landmarker = await PoseLandmarker.createFromOptions(fs, { baseOptions: { modelAssetBuffer: buf, delegate: 'CPU' }, runningMode: 'VIDEO', numPoses: 1 });
-    ready.textContent = 'Pronto para analisar.';
+    landmarker = await PoseLandmarker.createFromOptions(fs, { baseOptions: { modelAssetBuffer: buf, delegate: 'CPU' }, runningMode: 'VIDEO', numPoses: 3, minTrackingConfidence: 0.6 });
+    ready.textContent = 'Pronto para analisar' + (modeloNome === 'lite' ? ' (modelo simples: sem internet boa agora).' : '.');
   } catch (e) {
     ready.innerHTML = '<span class="warn">Não consegui carregar o modelo neste aparelho.</span> ' + String(e && e.message || e).replace(/[<>&]/g, '');
   }
@@ -183,85 +190,214 @@ $('file').addEventListener('change', async ev => {
   analyse(f, ex);
 });
 
+// ---------- v2: leitura do vídeo, seleção da pessoa, limpeza do sinal e contagem por picos ----------
+const LADOS = { omb: [11, 12], cot: [13, 14], pun: [15, 16], qua: [23, 24], joe: [25, 26], tor: [27, 28], calc: [29, 30], pe: [31, 32] };
+function ang2(P, i, j, k) {
+  const v1x = P[i][0] - P[j][0], v1y = P[i][1] - P[j][1], v2x = P[k][0] - P[j][0], v2y = P[k][1] - P[j][1];
+  const d = Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y); if (!d) return NaN;
+  return Math.acos(Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / d))) * 180 / Math.PI;
+}
+function ang3(P, i, j, k) {
+  const a = [0, 1, 2].map(n => P[i][n] - P[j][n]), b = [0, 1, 2].map(n => P[k][n] - P[j][n]);
+  const d = Math.hypot(...a) * Math.hypot(...b); if (!d) return NaN;
+  return Math.acos(Math.max(-1, Math.min(1, (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / d))) * 180 / Math.PI;
+}
+const incl = (P, a, b) => Math.atan2(Math.abs(P[a][0] - P[b][0]), Math.abs(P[b][1] - P[a][1]) + 1e-9) * 180 / Math.PI;
+const nanmed = a => { const s = a.filter(Number.isFinite).sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : NaN; };
+
+function hampel(y, meia) {
+  const out = y.slice(); let n = 0;
+  for (let i = 0; i < y.length; i++) {
+    if (!Number.isFinite(y[i])) continue;
+    const w = y.slice(Math.max(0, i - meia), i + meia + 1).filter(Number.isFinite);
+    if (w.length < 3) continue;
+    const m = nanmed(w), mad = nanmed(w.map(v => Math.abs(v - m)));
+    if (Math.abs(y[i] - m) > Math.max(8, 3 * 1.4826 * mad)) { out[i] = NaN; n++; }
+  }
+  return [out, n];
+}
+function preencher(y, maxb) {
+  const o = y.slice();
+  for (let i = 0; i < o.length; i++) if (!Number.isFinite(o[i])) {
+    let j = i; while (j < o.length && !Number.isFinite(o[j])) j++;
+    if (i > 0 && j < o.length && j - i <= maxb) for (let k = i; k < j; k++) o[k] = o[i - 1] + (o[j] - o[i - 1]) * (k - i + 1) / (j - i + 1);
+    i = j;
+  }
+  return o;
+}
+// Butterworth passa-baixa 2ª ordem, fase zero (ida e volta), por trecho contínuo
+function filtrar(y, fs, fc) {
+  fc = Math.min(fc, 0.4 * fs);
+  const K = Math.tan(Math.PI * fc / fs), r2 = Math.SQRT2, nrm = 1 / (1 + r2 * K + K * K);
+  const b0 = K * K * nrm, b1 = 2 * b0, a1 = 2 * (K * K - 1) * nrm, a2 = (1 - r2 * K + K * K) * nrm;
+  const pas = x => { const o = new Array(x.length); let x1 = x[0], x2 = x[0], y1 = x[0], y2 = x[0];
+    for (let i = 0; i < x.length; i++) { const v = b0 * x[i] + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2; x2 = x1; x1 = x[i]; y2 = y1; y1 = v; o[i] = v; } return o; };
+  const out = y.map(() => NaN);
+  for (let i = 0; i < y.length; i++) if (Number.isFinite(y[i])) {
+    let j = i; while (j < y.length && Number.isFinite(y[j])) j++;
+    const seg = y.slice(i, j);
+    if (seg.length >= 9) {
+      const p = Math.min(seg.length - 1, 9);
+      const pad = [...seg.slice(1, p + 1).reverse().map(v => 2 * seg[0] - v), ...seg, ...seg.slice(-p - 1, -1).reverse().map(v => 2 * seg[seg.length - 1] - v)];
+      const f = pas(pas(pad).reverse()).reverse();
+      f.slice(p, p + seg.length).forEach((v, k) => out[i + k] = v);
+    } else seg.forEach((v, k) => out[i + k] = v);
+    i = j;
+  }
+  return out;
+}
+function picos(y, prom, dist) {
+  const yy = y.map(v => Number.isFinite(v) ? v : -1e9);
+  let cand = [];
+  for (let i = 1; i < yy.length - 1; i++) if (yy[i] > -1e8 && yy[i] >= yy[i - 1] && yy[i] > yy[i + 1]) {
+    let l = i, ml = yy[i]; while (l > 0 && yy[l - 1] <= yy[i]) { l--; ml = Math.min(ml, yy[l]); }
+    let r = i, mr = yy[i]; while (r < yy.length - 1 && yy[r + 1] <= yy[i]) { r++; mr = Math.min(mr, yy[r]); }
+    const pr = yy[i] - Math.max(ml, mr);
+    if (pr >= prom) cand.push({ i, v: yy[i] });
+  }
+  cand.sort((a, b) => b.v - a.v);
+  const keep = [];
+  for (const c of cand) if (keep.every(k => Math.abs(k.i - c.i) >= dist)) keep.push(c);
+  return keep.map(k => k.i).sort((a, b) => a - b);
+}
+function acharReps(t, y, fs) {
+  const ok = y.filter(Number.isFinite);
+  if (ok.length < Math.max(10, fs)) return [];
+  const s = ok.slice().sort((a, b) => a - b), amp = s[Math.floor(0.95 * (s.length - 1))] - s[Math.floor(0.05 * (s.length - 1))];
+  if (amp < 15) return [];
+  const yy = y.map(v => Number.isFinite(v) ? v : Math.min(...ok));
+  const pk = picos(y, Math.max(12, 0.35 * amp), Math.max(1, Math.round(0.5 * fs)));
+  const vel = yy.map((v, i) => { const a = Math.max(0, i - 1), b = Math.min(yy.length - 1, i + 1); return (yy[b] - yy[a]) / (t[b] - t[a] || 1); });
+  const argmin = (a, b) => { let m = a; for (let i = a; i <= b; i++) if (yy[i] < yy[m]) m = i; return m; };
+  const reps = [];
+  pk.forEach((p, n) => {
+    const lv = argmin(n ? pk[n - 1] : 0, p), rv = argmin(p, n + 1 < pk.length ? pk[n + 1] : yy.length - 1);
+    const top = yy[p], exl = top - yy[lv], exr = top - yy[rv];
+    if (exl < 8 || exr < 8) return;
+    let ini = lv; while (ini < p && yy[ini] <= yy[lv] + 0.1 * exl) ini++;
+    let fin = ini; while (fin < p && yy[fin] < top - 0.05 * exl) fin++;
+    let fout = p; while (fout < rv && yy[fout + 1] >= top - 0.05 * exr) fout++;
+    let fim = fout; while (fim < rv && yy[fim] > yy[rv] + 0.1 * exr) fim++;
+    const mv = (a, b) => b > a ? vel.slice(a, b + 1).reduce((x, v) => x + Math.abs(v), 0) / (b - a + 1) : null;
+    reps.push({ iIni: ini, iPico: p, iFin: fin, iFout: fout, iFim: fim, ini: t[ini], pico: t[p], fim: t[fim], max: top, amp: Math.min(exl, exr),
+      flex: t[fin] - t[ini], pausa: t[fout] - t[fin], ext: t[fim] - t[fout], velFlex: mv(ini, fin), velExt: mv(fout, fim) });
+  });
+  const med = nanmed(reps.map(r => r.amp));
+  reps.forEach(r => r.parcial = r.amp < 0.6 * med);
+  return reps;
+}
+
 async function analyse(file, E) {
   const video = document.createElement('video');
-  video.muted = true; video.playsInline = true; video.preload = 'auto';
+  video.muted = true; video.playsInline = true; video.setAttribute('playsinline', ''); video.preload = 'auto';
+  // no iPhone, vídeo fora da página às vezes devolve quadros pretos: fica na página, invisível
+  video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none';
+  document.body.appendChild(video);
   video.src = URL.createObjectURL(file);
   await new Promise((ok, no) => { video.onloadeddata = ok; video.onerror = () => no(new Error('vídeo')); }).catch(() => null);
-  if (!video.videoWidth) { $('pstat').textContent = 'Não consegui abrir esse vídeo. Tente gravar de novo em MP4.'; return; }
+  if (!video.videoWidth) { $('pstat').textContent = 'Não consegui abrir esse vídeo. Tente gravar de novo em MP4.'; video.remove(); return; }
   const W = video.videoWidth, H = video.videoHeight, cv = $('cv'), ctx = cv.getContext('2d');
   const scale = Math.min(1, 720 / Math.max(W, H)); cv.width = Math.round(W * scale); cv.height = Math.round(H * scale);
-  const dur = Math.min(video.duration || 0, 90), step = 1 / 15, frames = [];
+  const dur = Math.min(video.duration || 0, 90), fs = 15, step = 1 / fs, C = [], T = [];
   let ts = 0;
   for (let t = 0; t < dur; t += step) {
     video.currentTime = t;
     await new Promise(ok => { const h = () => { video.removeEventListener('seeked', h); ok(); }; video.addEventListener('seeked', h); setTimeout(ok, 1500); });
-    ts += 67;
+    ts += Math.round(1000 / fs);
     const r = landmarker.detectForVideo(video, ts);
-    const lm = r.landmarks && r.landmarks[0];
     ctx.drawImage(video, 0, 0, cv.width, cv.height);
-    const fr = { t };
-    if (lm) {
-      E.pts.forEach((p, s) => { const v = Math.min(...p.map(i => lm[i].visibility ?? 1)); fr['a' + s] = ang(lm[p[0]], lm[p[1]], lm[p[2]], W, H); fr['v' + s] = v; });
-      if (E.tronco) { const sh = lm[11], hp = lm[23], sh2 = lm[12], hp2 = lm[24]; fr.tr = [Math.atan2(Math.abs((sh.x - hp.x) * W), Math.abs((hp.y - sh.y) * H)), Math.atan2(Math.abs((sh2.x - hp2.x) * W), Math.abs((hp2.y - sh2.y) * H))].map(x => x * 180 / Math.PI); }
-      const s = (fr.v0 || 0) >= (fr.v1 || 0) ? 0 : 1, p = E.pts[s];
+    const cands = (r.landmarks || []).map((lm, k) => {
+      const p2 = lm.map(p => [p.x * W, p.y * H]), xs = p2.map(p => p[0]), ys = p2.map(p => p[1]);
+      const wl = r.worldLandmarks && r.worldLandmarks[k];
+      return { p2, vis: lm.map(p => p.visibility ?? 1), z: lm.map(p => p.z), p3: wl ? wl.map(p => [p.x, p.y, p.z]) : null,
+        area: (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys)),
+        c: [(p2[11][0] + p2[12][0] + p2[23][0] + p2[24][0]) / 4, (p2[11][1] + p2[12][1] + p2[23][1] + p2[24][1]) / 4] };
+    });
+    C.push(cands); T.push(t);
+    const big = cands.slice().sort((a, b) => b.area - a.area)[0];
+    if (big) {
+      const s = E.pts[0].map(i => big.vis[i]).reduce((a, b) => a + b) >= E.pts[1].map(i => big.vis[i]).reduce((a, b) => a + b) ? 0 : 1, p = E.pts[s];
       ctx.strokeStyle = '#ff5a36'; ctx.lineWidth = Math.max(3, cv.width / 120); ctx.lineCap = 'round';
-      ctx.beginPath(); p.forEach((i, k) => { const x = lm[i].x * cv.width, y = lm[i].y * cv.height; k ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke();
-      ctx.fillStyle = '#fff'; p.forEach(i => { ctx.beginPath(); ctx.arc(lm[i].x * cv.width, lm[i].y * cv.height, ctx.lineWidth, 0, 7); ctx.fill(); });
-      if (fr['a' + s] != null) { ctx.font = `600 ${Math.round(cv.width / 14)}px Inter`; ctx.fillStyle = '#fff'; ctx.fillText(`${Math.round(180 - fr['a' + s])}°`, lm[p[1]].x * cv.width + 12, lm[p[1]].y * cv.height); }
+      ctx.beginPath(); p.forEach((i, k) => { const x = big.p2[i][0] * scale, y = big.p2[i][1] * scale; k ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke();
+      ctx.fillStyle = '#fff'; p.forEach(i => { ctx.beginPath(); ctx.arc(big.p2[i][0] * scale, big.p2[i][1] * scale, ctx.lineWidth, 0, 7); ctx.fill(); });
     }
-    frames.push(fr);
     $('prog').style.width = (100 * t / dur).toFixed(1) + '%';
     $('pstat').textContent = `Analisando… ${Math.round(100 * t / dur)}%`;
   }
   $('prog').style.width = '100%';
-  URL.revokeObjectURL(video.src);
-  report(frames, E);
+  URL.revokeObjectURL(video.src); video.remove();
+  // segue uma pessoa só: a maior do vídeo, ligada quadro a quadro pela proximidade
+  const F = T.map(() => null);
+  let best = null; C.forEach((cs, f) => cs.forEach(c => { if (!best || c.area > best.c.area) best = { f, c }; }));
+  if (best) {
+    F[best.f] = best.c;
+    for (const d of [1, -1]) {
+      let ult = best.c, sem = 0;
+      for (let f = best.f + d; f >= 0 && f < C.length; f += d) {
+        const lim = (0.12 + 0.03 * sem) * Math.max(W, H);
+        const cs = C[f].map(c => [Math.hypot(c.c[0] - ult.c[0], c.c[1] - ult.c[1]), c]).filter(x => x[0] < lim && x[1].area > 0.4 * ult.area).sort((a, b) => a[0] - b[0]);
+        if (cs.length) { F[f] = cs[0][1]; ult = F[f]; sem = 0; } else sem++;
+      }
+    }
+  }
+  report(T, F, E, fs, Math.max(...C.map(c => c.length), 0));
 }
 
-function report(frames, E) {
-  const vis = s => frames.reduce((a, f) => a + (f['v' + s] || 0), 0);
-  const side = vis(0) >= vis(1) ? 0 : 1, sideName = side === 0 ? 'esquerdo' : 'direito';
-  let raw = frames.map(f => (f['v' + side] || 0) > 0.5 && f['a' + side] != null ? 180 - f['a' + side] : null);
-  for (let i = 0; i < raw.length; i++) if (raw[i] == null) { let j = i; while (j < raw.length && raw[j] == null) j++; const a = raw[i - 1], b = raw[j]; if (j - i <= 6 && a != null && b != null) for (let k = i; k < j; k++) raw[k] = a + (b - a) * (k - i + 1) / (j - i + 1); i = j; }
-  const y = raw.map((v, i) => { if (v == null) return null; let s = 0, n = 0; for (let k = i - 2; k <= i + 2; k++) if (raw[k] != null) { s += raw[k]; n++; } return s / n; });
-  const ok = y.filter(v => v != null);
-  if (ok.length < 15) { $('pstat').innerHTML = '<span class="warn">Não achei o corpo com clareza.</span> Filme de perfil, com o corpo inteiro no quadro e boa luz.'; return; }
-  const lo = pct(ok, 0.1), hi = pct(ok, 0.9), rng = hi - lo, up = lo + 0.7 * rng, dn = lo + 0.3 * rng, calm = lo + 0.12 * rng;
-  const reps = []; let st = 'rest', tRest = frames[0].t, peak = null;
-  y.forEach((v, i) => {
-    if (v == null) return; const t = frames[i].t;
-    if (st === 'rest') { if (v <= calm) tRest = t; if (v >= up) { st = 'flex'; peak = { v, t, i }; } }
-    else { if (v > peak.v) peak = { v, t, i }; if (v <= dn) { let j = i; while (j < y.length - 1 && (y[j] == null || y[j] > calm) && frames[j].t - t < 1.5) j++; reps.push({ ini: tRest, pico: peak.t, fim: frames[j].t, max: peak.v, tr: E.tronco ? frames[peak.i].tr?.[side] : null }); st = 'rest'; tRest = t; } }
-  });
-  if (rng < 20) reps.length = 0;
-  reps.forEach(r => { r.flex = r.pico - r.ini; r.ext = r.fim - r.pico; });
-  const conc = r => E.estende === 'subida' ? r.ext : r.flex;
-  const mean = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
-  const loss = reps.length >= 3 ? (mean(reps.slice(-2).map(conc)) / mean(reps.slice(0, 2).map(conc)) - 1) * 100 : null;
-  $('pstat').textContent = reps.length ? `Lado analisado: ${sideName} (o mais visível).` : 'Não contei repetições claras. Confira se o vídeo está de perfil e com o movimento completo.';
+function report(T, F, E, fs, nPessoas) {
+  const val = F.filter(Boolean);
+  if (val.length < 15) { $('pstat').innerHTML = '<span class="warn">Não achei o corpo com clareza.</span> Filme de perfil, com o corpo inteiro no quadro e boa luz.'; return; }
+  // lado: o mais perto da câmera (profundidade); se empatar, o mais visível
+  const mz = s => nanmed(val.map(f => E.pts[s].reduce((a, i) => a + f.z[i], 0) / 3));
+  const mv = s => val.reduce((a, f) => a + Math.min(...E.pts[s].map(i => f.vis[i])), 0);
+  const side = Math.abs(mz(0) - mz(1)) > 0.05 ? (mz(0) < mz(1) ? 0 : 1) : (mv(0) >= mv(1) ? 0 : 1), sideName = side === 0 ? 'esquerdo' : 'direito';
+  // vista da câmera: largura dos ombros / tronco
+  const razao = nanmed(val.map(f => { const P = f.p2, tr = Math.hypot((P[11][0] + P[12][0] - P[23][0] - P[24][0]) / 2, (P[11][1] + P[12][1] - P[23][1] - P[24][1]) / 2); return tr > 1 ? Math.abs(P[11][0] - P[12][0]) / tr : NaN; }));
+  const vista = razao < 0.3 ? 'perfil' : razao < 0.6 ? 'oblíqua' : 'frente/costas', usar3d = vista !== 'perfil';
+  const [i, j, k] = E.pts[side];
+  const bruto = F.map(f => !f || Math.min(f.vis[i], f.vis[j], f.vis[k]) < 0.4 ? NaN : 180 - (usar3d && f.p3 ? ang3(f.p3, i, j, k) : ang2(f.p2, i, j, k)));
+  const [semSalto, nSaltos] = hampel(bruto, Math.max(2, Math.round(0.25 * fs)));
+  const y = filtrar(preencher(semSalto, Math.round(0.5 * fs)), fs, 4);
+  const reps = acharReps(T, y, fs);
+  const det = Math.round(100 * bruto.filter(Number.isFinite).length / bruto.length);
+  // checagens extras no fundo de cada repetição
+  const s = side, q = LADOS.qua[s], jo = LADOS.joe[s], to = LADOS.tor[s], om = LADOS.omb[s];
+  reps.forEach(r => { const f = F[r.iPico]; if (f && (E.id === 'agacha' || E.id === 'stiff')) r.tr = incl(f.p2, om, q); });
+  const conc = r => E.estende === 'subida' ? r.velExt : r.velFlex;
+  const mean = a => { a = a.filter(v => v != null && Number.isFinite(v)); return a.length ? a.reduce((x, y) => x + y, 0) / a.length : null; };
+  const vc = reps.filter(r => !r.parcial).map(conc).filter(Boolean);
+  const loss = vc.length >= 3 ? (1 - mean(vc.slice(-2)) / Math.max(...vc)) * 100 : null;
+  let nivel = 'alta'; const avisos = [];
+  if (vista !== 'perfil') { nivel = 'média'; avisos.push(`câmera ${vista}`); }
+  if (det < 85) { nivel = 'média'; avisos.push(`corpo em ${det}% dos quadros`); }
+  if (det < 70) nivel = 'baixa';
+  if (nPessoas > 1) avisos.push('mais de uma pessoa no vídeo');
+  $('pstat').textContent = reps.length ? `Lado analisado: ${sideName}. Confiabilidade ${nivel}${avisos.length ? ' (' + avisos.join(', ') + ')' : ''}.` : 'Não contei repetições claras. Confira se o vídeo está de perfil e com o movimento completo.';
   $('res').hidden = false; $('res2').hidden = !reps.length;
+  const parc = reps.filter(r => r.parcial).length;
   $('kReps').textContent = reps.length;
   $('kAng').textContent = reps.length ? fmt(mean(reps.map(r => r.max))) + '°' : '–';
   $('kAngL').textContent = `flexão máx. do ${E.junta}`;
-  $('kLoss').textContent = loss == null ? '–' : (loss >= 0 ? '+' : '') + fmt(loss) + '%';
-  draw(frames, y, reps);
-  const cName = E.estende === 'subida' ? E.estende : E.flexa;
-  $('tbl').innerHTML = `<thead><tr><th>Rep.</th><th>Flexão máx.</th><th>${E.flexa} (s)</th><th>${E.estende} (s)</th>${E.tronco ? '<th>Tronco</th>' : ''}</tr></thead><tbody>` +
-    reps.map((r, i) => `<tr><td>${i + 1}</td><td>${fmt(r.max)}°</td><td>${fmt(r.flex, 1)}</td><td>${fmt(r.ext, 1)}</td>${E.tronco ? `<td>${fmt(r.tr)}°</td>` : ''}</tr>`).join('') + '</tbody>';
+  $('kLoss').textContent = loss == null ? '–' : '−' + fmt(loss) + '%';
+  $('kLossL').textContent = 'perda de velocidade na ' + (E.estende === 'subida' ? 'subida' : E.flexa);
+  draw(T.map(t => ({ t })), y, reps);
+  $('tbl').innerHTML = `<thead><tr><th>Rep.</th><th>Flexão máx.</th><th>${E.flexa} (s)</th><th>pausa (s)</th><th>${E.estende} (s)</th><th>vel. (°/s)</th>${E.id === 'agacha' || E.id === 'stiff' ? '<th>Tronco</th>' : ''}</tr></thead><tbody>` +
+    reps.map((r, n) => `<tr><td>${n + 1}${r.parcial ? '*' : ''}</td><td>${fmt(r.max)}°</td><td>${fmt(r.flex, 1)}</td><td>${fmt(r.pausa, 1)}</td><td>${fmt(r.ext, 1)}</td><td>${fmt(conc(r))}</td>${r.tr != null ? `<td>${fmt(r.tr)}°</td>` : ''}</tr>`).join('') + '</tbody>';
   const nome = $('nome').value.trim(), hoje = new Date().toLocaleDateString('pt-BR');
   const mx = reps.map(r => r.max);
   $('sum').value = [
     `${E.nome}${nome ? ' – ' + nome : ''} – ${hoje}`,
-    `Repetições: ${reps.length}`,
+    `Repetições: ${reps.length}${parc ? ` (${parc} parcial${parc > 1 ? 'is' : ''})` : ''}`,
     `Flexão máx. do ${E.junta} (lado ${sideName}): média ${fmt(mean(mx))}° (de ${fmt(Math.min(...mx))}° a ${fmt(Math.max(...mx))}°)`,
-    `Tempo médio: ${E.flexa} ${fmt(mean(reps.map(r => r.flex)), 1)} s, ${E.estende} ${fmt(mean(reps.map(r => r.ext)), 1)} s`,
-    loss == null ? null : `Fase concêntrica (${cName}) nas 2 últimas vs. 2 primeiras: ${(loss >= 0 ? '+' : '') + fmt(loss)}% de tempo`,
-    E.tronco ? `Inclinação média do tronco no fundo: ${fmt(mean(reps.map(r => r.tr).filter(v => v != null)))}°` : null,
+    `Tempo médio: ${E.flexa} ${fmt(mean(reps.map(r => r.flex)), 1)} s, pausa ${fmt(mean(reps.map(r => r.pausa)), 1)} s, ${E.estende} ${fmt(mean(reps.map(r => r.ext)), 1)} s`,
+    loss == null ? null : `Velocidade na ${E.estende === 'subida' ? 'subida' : E.flexa}: caiu ${fmt(loss)}% da melhor repetição para as 2 últimas`,
+    reps.some(r => r.tr != null) ? `Inclinação média do tronco no fundo: ${fmt(mean(reps.map(r => r.tr)))}°` : null,
+    `Confiabilidade: ${nivel} (câmera ${vista}, corpo em ${det}% dos quadros${nSaltos ? `, ${nSaltos} saltos do esqueleto corrigidos` : ''})`,
     'Estimativa por vídeo de uma câmera (erro típico de 3 a 11°).'
   ].filter(Boolean).join('\n');
-  const r1 = n => n == null || isNaN(n) ? null : Math.round(n * 10) / 10;
-  payload = { tipo: 'analise_serie', v: 1, exercicio: E.id, nome: nome || null, data: hoje, lado: sideName, junta: E.junta, reps: reps.slice(0, 40).map(r => ({ max: r1(r.max), [E.flexa]: r1(r.flex), [E.estende]: r1(r.ext), ...(E.tronco ? { tronco: r1(r.tr) } : {}) })), perda_concentrica_pct: r1(loss), resumo: $('sum').value };
+  const r1 = n => n == null || !Number.isFinite(n) ? null : Math.round(n * 10) / 10;
+  payload = { tipo: 'analise_serie', v: 2, exercicio: E.id, nome: nome || null, data: hoje, lado: sideName, junta: E.junta, confiabilidade: nivel, vista,
+    reps: reps.slice(0, 40).map(r => ({ max: r1(r.max), [E.flexa]: r1(r.flex), pausa: r1(r.pausa), [E.estende]: r1(r.ext), vel: r1(conc(r)), ...(r.parcial ? { parcial: true } : {}), ...(r.tr != null ? { tronco: r1(r.tr) } : {}) })),
+    perda_velocidade_pct: r1(loss), resumo: $('sum').value };
   if (new TextEncoder().encode(JSON.stringify(payload)).length > 4000) delete payload.resumo;
   $('sendBot').hidden = !viaTeclado;
   $('sendWa').href = 'https://wa.me/?text=' + encodeURIComponent($('sum').value);
