@@ -165,12 +165,19 @@ def cor_perda(p):
 
 
 class Painel:
-    def __init__(self, PW, H, E, res, vel, ao_vivo, t, ex, marca):
+    def __init__(self, PW, H, E, res, vel, ao_vivo, t, ex, marca, foco='tronco'):
         self.PW, self.H, self.E, self.res, self.vel, self.av, self.t, self.ex, self.marca = PW, H, E, res, vel, ao_vivo, t, ex, marca
+        self.foco = foco
         self.u = H / 100                                     # unidade de layout
         self.m = int(PW * 0.07)
         reps = res['reps']
-        if vel:
+        self.ref = res.get('tronco_ref')
+        if foco == 'tronco':
+            self.vrep = [r.get('tronco_var') for r in reps]
+            self.unid, self.dec = '°', 0
+            self.serie, self.ser_rot = ao_vivo['tronco'], 'Inclinação do tronco (°) · faixa = ±5° da sua média'
+            self.vel_s = ao_vivo['tronco']
+        elif vel:
             self.vrep = [r.get('vmc') for r in reps]
             self.unid, self.dec = 'm/s', 2
             self.serie, self.ser_rot = vel['h'] * 100, f"Altura {vel.get('rotulo', 'da barra')} (cm)"
@@ -182,7 +189,10 @@ class Painel:
             self.serie, self.ser_rot = res['y'], f"Flexão do {E['junta']} (°)"
             self.vel_s = np.gradient(np.where(np.isfinite(res['y']), res['y'], 0), t)
         melhor = max([v for v in self.vrep if v] or [0])
-        self.perda_rep = [(1 - v / melhor) * 100 if v and melhor else None for v in self.vrep]
+        if foco == 'tronco':      # cor pela variação do tronco: até 5° estável, 5–10° atenção, acima de 10° instável
+            self.perda_rep = [None if v is None else (0 if v < 5 else 15 if v < 10 else 30) for v in self.vrep]
+        else:
+            self.perda_rep = [(1 - v / melhor) * 100 if v and melhor else None for v in self.vrep]
         self._fundo_grafico()
 
     def _fundo_grafico(self):
@@ -205,11 +215,17 @@ class Painel:
             self.lo, self.hi = float(np.percentile(okv, 1) - pad), float(np.percentile(okv, 99) + pad)
         else:
             self.lo, self.hi = 0.0, 1.0
+        if self.foco == 'tronco' and self.ref is not None:
+            self.lo, self.hi = min(self.lo, self.ref - 12), max(self.hi, self.ref + 12)
         if self.hi - self.lo < 1e-6:
             self.hi = self.lo + 1
         for r in self.res['reps']:
             x0, x1 = self.X(self.t[r['i_ini']]), self.X(self.t[r['i_fim']])
             d.rectangle([x0, self.gy0 + 4, x1, self.gy1], fill=(44, 48, 60))
+        if self.foco == 'tronco' and self.ref is not None:
+            ya, yb = self.Y(min(max(self.ref + 5, self.lo), self.hi)), self.Y(min(max(self.ref - 5, self.lo), self.hi))
+            d.rectangle([self.gx0, ya, self.gx1, yb], fill=(40, 70, 52))
+            d.line([(self.gx0, self.Y(self.ref)), (self.gx1, self.Y(self.ref))], fill=(120, 220, 90), width=1)
         pts = [(self.X(self.t[i]), self.Y(min(max(s[i], self.lo), self.hi))) for i in range(len(s)) if np.isfinite(s[i])]
         if len(pts) > 1:
             d.line(pts, fill=(110, 115, 130), width=max(2, int(0.25 * u)))
@@ -253,9 +269,9 @@ class Painel:
             x, y = m + col * (cw + 6), int((15 + lin * 6.2) * u)
             ativo = k == atual
             d.rounded_rectangle([x, y, x + cw, y + int(5.4 * u)], 6, fill=FUNDO2, outline=AZUL if ativo else None, width=2)
-            d.text((x + 6, y + 4), f'rep {k + 1}', font=fonte('Regular', int(1.2 * u)), fill=MUTED)
+            d.text((x + 6, y + 4), f'rep {k + 1}' + (' · var.' if self.foco == 'tronco' and k == 0 else ''), font=fonte('Regular', int(1.2 * u)), fill=MUTED)
             if k < feitas or ativo:
-                val = br(self.vrep[k], self.dec) if k < feitas else '…'
+                val = (br(self.vrep[k], self.dec) + ('°' if self.foco == 'tronco' else '')) if k < feitas else '…'
                 d.text((x + 6, y + int(1.9 * u)), val, font=fonte('Bold', int(2.3 * u)), fill=TINTA)
                 if k < feitas:
                     d.rectangle([x + 6, y + int(4.6 * u), x + cw - 6, y + int(4.9 * u)], fill=cor_perda(self.perda_rep[k]))
@@ -267,30 +283,56 @@ class Painel:
         if np.isfinite(self.serie[f]):
             yy = self.Y(min(max(self.serie[f], self.lo), self.hi))
             d.ellipse([x - 6, yy - 6, x + 6, yy + 6], fill=AZUL, outline=TINTA)
+        y0 = int(53.5 * u)
+        if self.foco == 'tronco':
+            v = self.av['tronco'][f]
+            txt = (br(v) + '°') if np.isfinite(v) else '–'
+            d.text((m, y0), txt, font=fonte('Bold', int(7.5 * u)), fill=TINTA)
+            tw = d.textlength(txt, font=fonte('Bold', int(7.5 * u)))
+            dev = v - self.ref if (self.ref is not None and np.isfinite(v)) else np.nan
+            if not np.isfinite(dev):
+                est, cor = '', MUTED
+            elif abs(dev) < 5:
+                est, cor = 'tronco estável', VERDE
+            elif dev < 0:
+                est, cor = f'tronco subindo {br(-dev)}°', AMARELO if dev > -10 else VERMELHO
+            else:
+                est, cor = f'tronco descendo {br(dev)}°', AMARELO if dev < 10 else VERMELHO
+            ax = m + tw + int(1.5 * u)
+            d.text((ax, y0 + int(1.6 * u)), 'da vertical', font=fonte('Medium', int(1.7 * u)), fill=MUTED)
+            d.text((ax, y0 + int(3.8 * u)), est, font=fonte('SemiBold', int(1.7 * u)), fill=cor)
         # velocidade ao vivo
         v = self.vel_s[f]
-        y0 = int(53.5 * u)
-        txt = br(abs(v), self.dec) if np.isfinite(v) else '–'
-        d.text((m, y0), txt, font=fonte('Bold', int(7.5 * u)), fill=TINTA)
-        tw = d.textlength(txt, font=fonte('Bold', int(7.5 * u)))
-        lim = 0.05 if self.vel else 20
-        estado, cor = ('subindo', VERDE) if np.isfinite(v) and v > lim else ('descendo', AZUL) if np.isfinite(v) and v < -lim else ('parado', MUTED)
-        if self.unid == '°/s':      # para o ângulo, "subindo" = flexionando
-            estado = 'flexionando' if estado == 'subindo' else 'estendendo' if estado == 'descendo' else estado
-        ax = m + tw + int(1.5 * u)
-        if estado in ('subindo', 'flexionando'):
-            d.polygon([(ax, y0 + int(3.6 * u)), (ax + int(1.6 * u), y0 + int(3.6 * u)), (ax + int(0.8 * u), y0 + int(2 * u))], fill=cor)
-        elif estado != 'parado':
-            d.polygon([(ax, y0 + int(2 * u)), (ax + int(1.6 * u), y0 + int(2 * u)), (ax + int(0.8 * u), y0 + int(3.6 * u))], fill=cor)
-        d.text((ax + int(2.2 * u), y0 + int(1.6 * u)), self.unid, font=fonte('Medium', int(1.7 * u)), fill=MUTED)
-        d.text((ax + int(2.2 * u), y0 + int(3.8 * u)), ((self.vel.get('curto', 'barra') + ' ') if self.vel else '') + estado, font=fonte('Medium', int(1.6 * u)), fill=cor)
+        if self.foco == 'tronco':
+            pass
+        else:
+            txt = br(abs(v), self.dec) if np.isfinite(v) else '–'
+            d.text((m, y0), txt, font=fonte('Bold', int(7.5 * u)), fill=TINTA)
+            tw = d.textlength(txt, font=fonte('Bold', int(7.5 * u)))
+            lim = 0.05 if self.vel else 20
+            estado, cor = ('subindo', VERDE) if np.isfinite(v) and v > lim else ('descendo', AZUL) if np.isfinite(v) and v < -lim else ('parado', MUTED)
+            if self.unid == '°/s':      # para o ângulo, "subindo" = flexionando
+                estado = 'flexionando' if estado == 'subindo' else 'estendendo' if estado == 'descendo' else estado
+            ax = m + tw + int(1.5 * u)
+            if estado in ('subindo', 'flexionando'):
+                d.polygon([(ax, y0 + int(3.6 * u)), (ax + int(1.6 * u), y0 + int(3.6 * u)), (ax + int(0.8 * u), y0 + int(2 * u))], fill=cor)
+            elif estado != 'parado':
+                d.polygon([(ax, y0 + int(2 * u)), (ax + int(1.6 * u), y0 + int(2 * u)), (ax + int(0.8 * u), y0 + int(3.6 * u))], fill=cor)
+            d.text((ax + int(2.2 * u), y0 + int(1.6 * u)), self.unid, font=fonte('Medium', int(1.7 * u)), fill=MUTED)
+            d.text((ax + int(2.2 * u), y0 + int(3.8 * u)), ((self.vel.get('curto', 'barra') + ' ') if self.vel else '') + estado, font=fonte('Medium', int(1.6 * u)), fill=cor)
         # números da repetição atual (ou última feita)
         k = atual if atual is not None else (feitas - 1 if feitas else None)
         y1 = int(64 * u)
         d.text((m, y1), f'Rep {k + 1}' if k is not None else 'Rep –', font=fonte('SemiBold', int(1.7 * u)), fill=TINTA)
         d.line([(m, y1 + int(2.6 * u)), (PW - m, y1 + int(2.6 * u))], fill=(60, 64, 76), width=1)
         r = reps[k] if k is not None else {}
-        if self.vel:
+        if self.foco == 'tronco':
+            imp = r.get('balanco_tronco')
+            vtxt = (br(r.get('vmc'), 2) + ' m/s') if self.vel else (br(r.get('vel_ext' if self.E['estende'] == 'subida' else 'vel_flex')) + ' °/s')
+            itens = [('Inclinação média', br(r.get('tronco_med')) + '°'), ('Variação na repetição', br(r.get('tronco_var')) + '°'),
+                     (('Impulso do tronco' if self.ex == 'remada' else 'Tronco no fundo'),
+                      br(imp if self.ex == 'remada' else r.get('tronco')) + '°'), ('Velocidade na subida', vtxt)]
+        elif self.vel:
             itens = [('Percurso', br(r.get('desloc_cm')) + ' cm'), ('Vel. média subida', br(r.get('vmc'), 2) + ' m/s'),
                      ('Pico', br(r.get('vpico'), 2) + ' m/s'), (f"Tempo {self.E['estende']}", br(r.get('t_ext'), 1) + ' s')]
         else:
@@ -325,7 +367,7 @@ class Painel:
 
 
 # ----------------------------------------------------------------------------- vídeo
-def video_treinador(video, D, res, E, ex, ao_vivo, vel, ponto_id, caminho, lento=None, marca='Estimativa por vídeo'):
+def video_treinador(video, D, res, E, ex, ao_vivo, vel, ponto_id, caminho, lento=None, marca='Estimativa por vídeo', foco='tronco'):
     W, H, t, fps = D['W'], D['H'], D['t'], D['fps']
     PW = max(int(0.85 * min(W, H)), 440)
     if H < 760:                      # painel precisa de altura para ficar legível
@@ -335,7 +377,9 @@ def video_treinador(video, D, res, E, ex, ao_vivo, vel, ponto_id, caminho, lento
     Ho = int(round(H * esc / 2) * 2)
     Wv = int(round(W * esc / 2) * 2)
     PW = int(round(max(int(0.85 * min(Wv, Ho)), 440) / 2) * 2)
-    painel = Painel(PW, Ho, E, res, vel, ao_vivo, t, ex, marca)
+    painel = Painel(PW, Ho, E, res, vel, ao_vivo, t, ex, marca, foco)
+    POSE = D.get('p2s', D['p2'])        # pose suavizada para o desenho acompanhar sem tremer
+    ref = res.get('tronco_ref')
     lado = res['lado_i']
     reps = res['reps']
     fase = np.full(len(t), '', object)
@@ -363,7 +407,7 @@ def video_treinador(video, D, res, E, ex, ao_vivo, vel, ponto_id, caminho, lento
             break
         img = cv2.resize(img, (Wv, Ho), interpolation=cv2.INTER_AREA)
         img = cv2.addWeighted(img, 0.82, np.zeros_like(img), 0, 0)      # escurece um pouco para as linhas saltarem
-        P = D['p2'][f] * esc
+        P = POSE[f] * esc
         vis = D['vis'][f]
         if ex in ('agacha', 'stiff') and np.isfinite(meio_pe):
             linha_pontilhada(img, (meio_pe, int(Ho * 0.08)), (meio_pe, pe_y), (200, 200, 200), max(1, esp // 3), esp * 3)
@@ -374,7 +418,25 @@ def video_treinador(video, D, res, E, ex, ao_vivo, vel, ponto_id, caminho, lento
                     q = D['p2'][g, ponto_id] * esc
                     cv2.circle(img, (int(q[0]), int(q[1])), max(2, esp // 2), BRANCO, -1, cv2.LINE_AA)
         ruim = k >= 0 and bool(reps[k].get('alertas'))
+        if foco == 'tronco' and ref is not None and vis[11 + s] > 0.4 and vis[23 + s] > 0.4 and np.isfinite(P[[11 + s, 23 + s]]).all():
+            # linha-fantasma: onde o tronco deveria estar (sua inclinação média), saindo do quadril
+            qx, qy = P[23 + s]
+            comp = np.linalg.norm(P[11 + s] - P[23 + s])
+            lado_x = 1 if P[11 + s][0] >= qx else -1
+            ex_, ey_ = qx + lado_x * comp * math.sin(math.radians(ref)), qy - comp * math.cos(math.radians(ref))
+            linha_pontilhada(img, (qx, qy), (ex_, ey_), (255, 255, 255), max(2, esp // 2), esp * 2)
+
         esqueleto(img, P, vis, lado, CORAL if ruim else LIMA, esp)
+        if foco == 'tronco' and ref is not None and vis[11 + s] > 0.4 and vis[23 + s] > 0.4 and np.isfinite(P[[11 + s, 23 + s]]).all():
+            atual_t = ao_vivo['tronco'][f]      # tronco mais grosso, colorido pelo desvio da sua média
+            dev = abs(atual_t - ref) if np.isfinite(atual_t) else 0
+            cor_t = LIMA if dev < 5 else (60, 200, 245) if dev < 10 else CORAL
+            a_, b_ = (int(P[23 + s][0]), int(P[23 + s][1])), (int(P[11 + s][0]), int(P[11 + s][1]))
+            cv2.line(img, a_, b_, (20, 20, 20), esp + 8, cv2.LINE_AA)
+            cv2.line(img, a_, b_, cor_t, esp + 3, cv2.LINE_AA)
+            for pnt in (a_, b_):
+                cv2.circle(img, pnt, esp + 3, (25, 25, 25), -1, cv2.LINE_AA)
+                cv2.circle(img, pnt, esp + 1, BRANCO, -1, cv2.LINE_AA)
         if vis[ponto_id] > 0.4 and np.isfinite(P[ponto_id]).all():
             cv2.circle(img, (int(P[ponto_id][0]), int(P[ponto_id][1])), esp * 3, CIANO, max(2, esp // 2), cv2.LINE_AA)
         cv2.putText(img, f'{f + 1:04d}', (12, Ho - 14), cv2.FONT_HERSHEY_SIMPLEX, Ho / 1600, (200, 200, 200), 1, cv2.LINE_AA)

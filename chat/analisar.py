@@ -449,6 +449,12 @@ def textos(E, ex, res, aluno):
         L.append(f"Joelhos: {fmt(media([r['joelho_flex'] for r in reps]))}° de flexão")
     elif ex == 'rosca':
         L.append(f"Ombro (braço à frente do tronco): máx. médio {fmt(media([r['ombro_max'] for r in reps]))}°; balanço do tronco {fmt(media([r['balanco_tronco'] for r in reps]))}°")
+    tv = [r.get('tronco_var') for r in reps if r.get('tronco_var') is not None]
+    if tv and res.get('tronco_ref') is not None:
+        est = sum(v < 5 for v in tv); aten = sum(5 <= v < 10 for v in tv); inst = sum(v >= 10 for v in tv)
+        L.append(f"Estabilidade do tronco: inclinação de referência {fmt(res['tronco_ref'])}°; variação dentro da repetição {fmt(media(tv))}° em média "
+                 f"(estável <5°: {est} | atenção 5–10°: {aten} | instável >10°: {inst})")
+        L.append('Variação do tronco por repetição: ' + ' | '.join(fmt(v) + '°' for v in tv))
     q = res['qualidade']
     L.append(f"Confiabilidade: {q['nivel']} (câmera {q['vista']}, corpo detectado em {q['deteccao_pct']}% dos quadros, modelo {q['modelo']})")
     L.append('Estimativa por vídeo de uma câmera (erro típico de 3 a 11° de perfil).')
@@ -642,6 +648,7 @@ def main():
     ap.add_argument('--sem-video', action='store_true')
     ap.add_argument('--altura', type=float, help='altura do aluno (m ou cm): liga a velocidade da barra em m/s')
     ap.add_argument('--ponto', choices=['barra', 'ombro', 'quadril'], help='ponto usado para a velocidade (padrão: barra/mão; ombro na flexão)')
+    ap.add_argument('--foco', choices=['tronco', 'velocidade'], default='tronco', help='o que o painel do vídeo destaca')
     ap.add_argument('--data', help='data do vídeo (dd/mm/aaaa), se não for hoje')
     ap.add_argument('--marca', default='Hugo Takeshiro · Fisioterapia', help='texto do rodapé do painel')
     a = ap.parse_args()
@@ -663,7 +670,23 @@ def main():
     for r in reps:
         r['alertas'] = visual.alertas(a.exercicio, r)
     limpeza = lambda serie, minimo: visual.limpar(serie, fps, hampel, preencher, filtrar, minimo)
-    ao_vivo = visual.series_ao_vivo(D, lado, ang2d, inclin_vertical, limpeza)
+    # pose suavizada (só para desenhar e para os ângulos ao vivo): tira a "tremedeira" do esqueleto
+    p2s = D['p2'].copy()
+    for k in range(33):
+        for c in (0, 1):
+            col = np.where(D['vis'][:, k] > 0.3, D['p2'][:, k, c], np.nan)
+            if np.isfinite(col).sum() > 10:
+                p2s[:, k, c] = np.where(np.isfinite(col), limpeza(col, 0.01 * max(D['W'], D['H'])), D['p2'][:, k, c])
+    D['p2s'] = p2s
+    ao_vivo = visual.series_ao_vivo(dict(D, p2=p2s), lado, ang2d, inclin_vertical, limpeza)
+    tr = ao_vivo['tronco']
+    idx_reps = np.concatenate([np.arange(r['i_ini'], r['i_fim'] + 1) for r in reps]) if reps else np.array([], int)
+    tronco_ref = float(np.nanmedian(tr[idx_reps])) if len(idx_reps) and np.isfinite(tr[idx_reps]).any() else None
+    for r in reps:
+        w = tr[r['i_ini']:r['i_fim'] + 1]
+        w = w[np.isfinite(w)]
+        r['tronco_med'] = float(np.median(w)) if len(w) else None
+        r['tronco_var'] = float(np.percentile(w, 95) - np.percentile(w, 5)) if len(w) > 3 else None
     ponto = a.ponto or ('ombro' if a.exercicio == 'flexao' else 'barra')
     ponto_id = {'barra': PUN, 'ombro': OMB, 'quadril': QUA}[ponto][lado]
     altura = (a.altura / 100 if a.altura and a.altura > 3 else a.altura)
@@ -690,13 +713,13 @@ def main():
     vc = [r[chave_conc] for r in reps if not r['parcial'] and r[chave_conc]]
     perda_vel = (1 - media(vc[-2:]) / max(vc)) * 100 if len(vc) >= 3 else None
     res = dict(lado='esquerdo' if lado == 0 else 'direito', lado_i=lado, y=y, y_bruto=bruto, reps=reps, perda_vel=perda_vel, vel=vel,
-               ponto=ponto, data_txt=a.data,
+               ponto=ponto, data_txt=a.data, tronco_ref=tronco_ref,
                qualidade=dict(nivel=nivel, motivos=motivos, vista=vista, razao_vista=r1(razao), deteccao_pct=det_pct,
                               saltos_removidos=n_saltos, lado_por=criterio, modelo=D['modelo'], fps=round(fps, 1)))
 
     msg = textos(E, a.exercicio, res, a.aluno)
     conc_nome = E['estende'] if E['estende'] == 'subida' else E['flexa']
-    extras = ('ombro_ext', 'tronco', 'profundidade', 'joelho_frente_pe', 'calcanhar', 'joelho_flex', 'mao_desvio', 'quadril', 'ombro_max', 'balanco_tronco')
+    extras = ('tronco_med', 'tronco_var', 'ombro_ext', 'tronco', 'profundidade', 'joelho_frente_pe', 'calcanhar', 'joelho_flex', 'mao_desvio', 'quadril', 'ombro_max', 'balanco_tronco')
     dados = dict(versao=2, exercicio=a.exercicio, nome_exercicio=E['nome'], aluno=a.aluno or None, data=(a.data or date.today().strftime('%d/%m/%Y')),
                  lado=res['lado'], junta=E['junta'], duracao_s=r1(D['t'][-1]), qualidade=res['qualidade'],
                  perda_velocidade_pct=r1(perda_vel), fase_concentrica=conc_nome,
@@ -722,9 +745,9 @@ def main():
         grafico(D, res, E, saida / 'grafico.png')
     montagem_fundo(a.video, D, res, E, saida / 'fundo_1_vs_ultima.jpg')
     if not a.sem_video:
-        visual.video_treinador(a.video, D, res, E, a.exercicio, ao_vivo, vel, ponto_id, saida / 'video_anotado.mp4', marca=a.marca)
+        visual.video_treinador(a.video, D, res, E, a.exercicio, ao_vivo, vel, ponto_id, saida / 'video_anotado.mp4', marca=a.marca, foco=a.foco)
         if a.lento:
-            visual.video_treinador(a.video, D, res, E, a.exercicio, ao_vivo, vel, ponto_id, saida / 'video_lento.mp4', lento=a.lento, marca=a.marca)
+            visual.video_treinador(a.video, D, res, E, a.exercicio, ao_vivo, vel, ponto_id, saida / 'video_lento.mp4', lento=a.lento, marca=a.marca, foco=a.foco)
     print(msg)
     q = res['qualidade']
     print(f"\n[qualidade {q['nivel']}; vista {q['vista']} ({q['razao_vista']}); lado por {q['lado_por']}; "
