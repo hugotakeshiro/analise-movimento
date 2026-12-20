@@ -165,9 +165,11 @@ def cor_perda(p):
 
 
 class Painel:
-    def __init__(self, PW, H, E, res, vel, ao_vivo, t, ex, marca, foco='tronco'):
+    def __init__(self, PW, H, E, res, vel, ao_vivo, t, ex, marca, foco='tronco', janela=None):
         self.PW, self.H, self.E, self.res, self.vel, self.av, self.t, self.ex, self.marca = PW, H, E, res, vel, ao_vivo, t, ex, marca
         self.foco = foco
+        self.janela = janela or (float(t[0]), float(t[-1]))
+        self.f_jan = (int(np.searchsorted(t, self.janela[0])), int(np.searchsorted(t, self.janela[1], 'right')))
         self.u = H / 100                                     # unidade de layout
         self.m = int(PW * 0.07)
         reps = res['reps']
@@ -226,7 +228,7 @@ class Painel:
             ya, yb = self.Y(min(max(self.ref + 5, self.lo), self.hi)), self.Y(min(max(self.ref - 5, self.lo), self.hi))
             d.rectangle([self.gx0, ya, self.gx1, yb], fill=(40, 70, 52))
             d.line([(self.gx0, self.Y(self.ref)), (self.gx1, self.Y(self.ref))], fill=(120, 220, 90), width=1)
-        pts = [(self.X(self.t[i]), self.Y(min(max(s[i], self.lo), self.hi))) for i in range(len(s)) if np.isfinite(s[i])]
+        pts = [(self.X(self.t[i]), self.Y(min(max(s[i], self.lo), self.hi))) for i in range(*self.f_jan) if np.isfinite(s[i])]
         if len(pts) > 1:
             d.line(pts, fill=(110, 115, 130), width=max(2, int(0.25 * u)))
         for k, r in enumerate(self.res['reps']):
@@ -234,8 +236,8 @@ class Painel:
         self.base = img
 
     def X(self, tt):
-        T = self.t[-1] or 1
-        return self.gx0 + (self.gx1 - self.gx0) * tt / T
+        t0, t1 = self.janela
+        return self.gx0 + (self.gx1 - self.gx0) * (tt - t0) / ((t1 - t0) or 1)
 
     def Y(self, v):
         return self.gy1 - (self.gy1 - self.gy0 - int(2.5 * self.u)) * (v - self.lo) / (self.hi - self.lo)
@@ -367,7 +369,14 @@ class Painel:
 
 
 # ----------------------------------------------------------------------------- vídeo
-def video_treinador(video, D, res, E, ex, ao_vivo, vel, ponto_id, caminho, lento=None, marca='Estimativa por vídeo', foco='tronco'):
+def janela_series(t, reps, margem=0.7):
+    """Trecho do vídeo com o exercício: de pouco antes da 1ª repetição a pouco depois da última."""
+    if not reps:
+        return float(t[0]), float(t[-1])
+    return max(float(t[0]), reps[0]['ini'] - margem), min(float(t[-1]), reps[-1]['fim'] + margem)
+
+
+def video_treinador(video, D, res, E, ex, ao_vivo, vel, ponto_id, caminho, lento=None, marca='Estimativa por vídeo', foco='tronco', cortar=True):
     W, H, t, fps = D['W'], D['H'], D['t'], D['fps']
     PW = max(int(0.85 * min(W, H)), 440)
     if H < 760:                      # painel precisa de altura para ficar legível
@@ -377,7 +386,9 @@ def video_treinador(video, D, res, E, ex, ao_vivo, vel, ponto_id, caminho, lento
     Ho = int(round(H * esc / 2) * 2)
     Wv = int(round(W * esc / 2) * 2)
     PW = int(round(max(int(0.85 * min(Wv, Ho)), 440) / 2) * 2)
-    painel = Painel(PW, Ho, E, res, vel, ao_vivo, t, ex, marca, foco)
+    jan = janela_series(t, res['reps']) if cortar else (float(t[0]), float(t[-1]))
+    painel = Painel(PW, Ho, E, res, vel, ao_vivo, t, ex, marca, foco, jan)
+    f0, f1 = painel.f_jan
     POSE = D.get('p2s', D['p2'])        # pose suavizada para o desenho acompanhar sem tremer
     ref = res.get('tronco_ref')
     lado = res['lado_i']
@@ -404,6 +415,10 @@ def video_treinador(video, D, res, E, ex, ao_vivo, vel, ponto_id, caminho, lento
     for f in range(len(t)):
         ok, img = cap.read()
         if not ok:
+            break
+        if f < f0:
+            continue
+        if f >= f1:
             break
         img = cv2.resize(img, (Wv, Ho), interpolation=cv2.INTER_AREA)
         img = cv2.addWeighted(img, 0.82, np.zeros_like(img), 0, 0)      # escurece um pouco para as linhas saltarem

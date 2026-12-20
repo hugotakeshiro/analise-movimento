@@ -176,22 +176,26 @@ def detectar(video):
     n = len(T)
     P2, VIS = np.full((n, 33, 2), np.nan), np.zeros((n, 33))
     Z, P3 = np.full((n, 33), np.nan), np.full((n, 33, 3), np.nan)
-    todos = [(c['area'], f, i) for f, cs in enumerate(C) for i, c in enumerate(cs)]
-    if todos:
-        _, f0, i0 = max(todos)
-        escolha = {f0: i0}
-        for passo in (1, -1):
-            ult, sem = C[f0][i0], 0
-            f = f0 + passo
-            while 0 <= f < n:
-                lim = (0.12 + 0.03 * sem) * max(W, H)
-                d = [(np.linalg.norm(c['c'] - ult['c']), i) for i, c in enumerate(C[f])]
-                d = [x for x in d if x[0] < lim and C[f][x[1]]['area'] > 0.4 * ult['area']]
-                if d:
-                    escolha[f] = min(d)[1]; ult = C[f][escolha[f]]; sem = 0
-                else:
-                    sem += 1
-                f += passo
+    # monta trilhas (pessoa a pessoa, ligando pela proximidade) e fica com a de maior "área × tempo":
+    # quem está fazendo a série fica grande e presente o vídeo todo; quem só passa perto da câmera, não
+    trilhas = []          # cada uma: dict(ult=cand, ult_f=f, itens={f: i}, soma=area)
+    for f, cs in enumerate(C):
+        livres = set(range(len(cs)))
+        for tr in sorted(trilhas, key=lambda x: -x['soma']):
+            if f - tr['ult_f'] > int(1.5 * fps_meta) or not livres:
+                continue
+            lim = (0.12 + 0.03 * (f - tr['ult_f'] - 1)) * max(W, H)
+            d = [(np.linalg.norm(cs[i]['c'] - tr['ult']['c']), i) for i in livres
+                 if cs[i]['area'] > 0.4 * tr['ult']['area'] and cs[i]['area'] < 2.5 * tr['ult']['area']]
+            d = [x for x in d if x[0] < lim]
+            if d:
+                i = min(d)[1]
+                tr['itens'][f] = i; tr['ult'] = cs[i]; tr['ult_f'] = f; tr['soma'] += cs[i]['area']
+                livres.discard(i)
+        for i in livres:
+            trilhas.append(dict(ult=cs[i], ult_f=f, itens={f: i}, soma=cs[i]['area']))
+    if trilhas:
+        escolha = max(trilhas, key=lambda x: x['soma'])['itens']
         for f, i in escolha.items():
             c = C[f][i]
             P2[f], VIS[f], Z[f], P3[f] = c['p2'], c['vis'], c['z'], c['p3']
@@ -262,6 +266,35 @@ def filtrar(y, fps, fc=FC_HZ):
         else:
             i += 1
     return out
+
+
+def ancorar_pernas(D, janela_s=3.0, tol=0.15):
+    """Na remada o quadril, o joelho e o tornozelo ficam praticamente parados. Quando a barra/anilha passa na
+    frente deles, o modelo "puxa" esses pontos para cima da carga e o ângulo do tronco sai errado. Aqui, ponto
+    das pernas que se afasta da mediana dos últimos segundos mais que 15% do comprimento do tronco é trocado
+    pela mediana. Devolve quantos pontos foram corrigidos."""
+    P, V, fps = D['p2'], D['vis'], D['fps']
+    tronco = np.nanmedian(np.linalg.norm((P[:, 11] + P[:, 12]) / 2 - (P[:, 23] + P[:, 24]) / 2, axis=1))
+    if not np.isfinite(tronco):
+        return 0
+    meia = int(janela_s * fps / 2)
+    n, corr = len(P), 0
+    for k in range(23, 33):
+        orig = P[:, k].copy()
+        for f in range(n):
+            if not np.isfinite(orig[f]).all():
+                continue
+            w = orig[max(0, f - meia): f + meia + 1]
+            w = w[np.isfinite(w).all(1)]
+            if len(w) < 5:
+                continue
+            med = np.median(w, axis=0)
+            if np.linalg.norm(orig[f] - med) > tol * tronco:
+                P[f, k] = med
+                V[f, k] = min(V[f, k], 0.5)
+                corr += 1
+    D['pernas_corrigidas'] = corr
+    return corr
 
 
 def escolher_lado(D, E, forcado=None):
@@ -649,6 +682,7 @@ def main():
     ap.add_argument('--altura', type=float, help='altura do aluno (m ou cm): liga a velocidade da barra em m/s')
     ap.add_argument('--ponto', choices=['barra', 'ombro', 'quadril'], help='ponto usado para a velocidade (padrão: barra/mão; ombro na flexão)')
     ap.add_argument('--foco', choices=['tronco', 'velocidade'], default='tronco', help='o que o painel do vídeo destaca')
+    ap.add_argument('--inteiro', action='store_true', help='não cortar o vídeo (padrão: só o trecho das repetições)')
     ap.add_argument('--data', help='data do vídeo (dd/mm/aaaa), se não for hoje')
     ap.add_argument('--marca', default='Hugo Takeshiro · Fisioterapia', help='texto do rodapé do painel')
     a = ap.parse_args()
@@ -658,6 +692,8 @@ def main():
     saida.mkdir(parents=True, exist_ok=True)
     D = detectar(a.video)
     fps = D['fps']
+    if a.exercicio == 'remada':
+        ancorar_pernas(D)
     lado, criterio = escolher_lado(D, E, a.lado)
     razao, vista = vista_camera(D)
     usar3d = vista != 'perfil' and vista != 'desconhecida'
@@ -715,7 +751,7 @@ def main():
     res = dict(lado='esquerdo' if lado == 0 else 'direito', lado_i=lado, y=y, y_bruto=bruto, reps=reps, perda_vel=perda_vel, vel=vel,
                ponto=ponto, data_txt=a.data, tronco_ref=tronco_ref,
                qualidade=dict(nivel=nivel, motivos=motivos, vista=vista, razao_vista=r1(razao), deteccao_pct=det_pct,
-                              saltos_removidos=n_saltos, lado_por=criterio, modelo=D['modelo'], fps=round(fps, 1)))
+                              saltos_removidos=n_saltos, pernas_corrigidas=D.get('pernas_corrigidas', 0), lado_por=criterio, modelo=D['modelo'], fps=round(fps, 1)))
 
     msg = textos(E, a.exercicio, res, a.aluno)
     conc_nome = E['estende'] if E['estende'] == 'subida' else E['flexa']
@@ -745,9 +781,14 @@ def main():
         grafico(D, res, E, saida / 'grafico.png')
     montagem_fundo(a.video, D, res, E, saida / 'fundo_1_vs_ultima.jpg')
     if not a.sem_video:
-        visual.video_treinador(a.video, D, res, E, a.exercicio, ao_vivo, vel, ponto_id, saida / 'video_anotado.mp4', marca=a.marca, foco=a.foco)
+        visual.video_treinador(a.video, D, res, E, a.exercicio, ao_vivo, vel, ponto_id, saida / 'video_anotado.mp4', marca=a.marca, foco=a.foco, cortar=not a.inteiro)
+        if not a.inteiro and reps:      # também o vídeo original, só com o trecho do exercício
+            j0, j1 = visual.janela_series(D['t'], reps)
+            subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-ss', f'{j0:.2f}', '-to', f'{j1:.2f}', '-i', str(a.video),
+                            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-movflags', '+faststart',
+                            str(saida / 'video_original_cortado.mp4')], check=False)
         if a.lento:
-            visual.video_treinador(a.video, D, res, E, a.exercicio, ao_vivo, vel, ponto_id, saida / 'video_lento.mp4', lento=a.lento, marca=a.marca, foco=a.foco)
+            visual.video_treinador(a.video, D, res, E, a.exercicio, ao_vivo, vel, ponto_id, saida / 'video_lento.mp4', lento=a.lento, marca=a.marca, foco=a.foco, cortar=not a.inteiro)
     print(msg)
     q = res['qualidade']
     print(f"\n[qualidade {q['nivel']}; vista {q['vista']} ({q['razao_vista']}); lado por {q['lado_por']}; "
