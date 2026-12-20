@@ -55,6 +55,7 @@ EXERCICIOS = {
     'agacha': dict(nome='Agachamento', junta='joelho', pts=tri(QUA, JOE, TOR), flexa='descida', estende='subida', trilha=OMB),
     'rosca':  dict(nome='Rosca de bíceps', junta='cotovelo', pts=tri(OMB, COT, PUN), flexa='subida', estende='descida', trilha=PUN),
     'flexao': dict(nome='Flexão de braço', junta='cotovelo', pts=tri(OMB, COT, PUN), flexa='descida', estende='subida', trilha=OMB),
+    'remada': dict(nome='Remada curvada', junta='cotovelo', pts=tri(OMB, COT, PUN), flexa='subida', estende='descida', trilha=PUN),
     'stiff':  dict(nome='Levantamento terra / stiff', junta='quadril', pts=tri(OMB, QUA, JOE), flexa='descida', estende='subida', trilha=PUN),
 }
 
@@ -321,8 +322,9 @@ def achar_reps(t, y, fps):
     picos, props = find_peaks(yy, prominence=max(12.0, 0.35 * amp), distance=max(1, int(0.5 * fps)))
     reps = []
     for n, p in enumerate(picos):
-        lv0 = picos[n - 1] if n > 0 else 0
-        rv1 = picos[n + 1] if n + 1 < len(picos) else len(y) - 1
+        janela = int(2.5 * fps)       # a repetição não começa muito antes do pico (evita juntar a preparação)
+        lv0 = max(picos[n - 1] if n > 0 else 0, p - janela)
+        rv1 = min(picos[n + 1] if n + 1 < len(picos) else len(y) - 1, p + janela)
         lv = lv0 + int(np.nanargmin(yy[lv0:p + 1]))
         rv = p + int(np.nanargmin(yy[p:rv1 + 1]))
         bl, br, top = yy[lv], yy[rv], yy[p]
@@ -384,6 +386,16 @@ def checagens(D, E, ex, lado, reps):
             x = Pf[q][0]
             yl = p0[1] + (p1[1] - p0[1]) * (x - p0[0]) / (p1[0] - p0[0] + 1e-9)
             r['quadril'] = (180 - a) * (1 if Pf[q][1] > yl else -1)    # >0 quadril caído, <0 quadril alto
+        elif ex == 'remada':
+            seg = range(r['i_ini'], r['i_fim'] + 1)
+            tronco = [inclin_vertical(P[f2], omb, q) for f2 in seg]
+            r['tronco'] = float(np.nanmedian(tronco)) if np.isfinite(tronco).any() else None
+            # impulso: quanto o tronco sobe do início da puxada até o topo (mediana de 3 quadros em cada ponta)
+            t0 = np.nanmedian([inclin_vertical(P[f2], omb, q) for f2 in range(r['i_ini'], min(r['i_ini'] + 3, r['i_pico'] + 1))])
+            t1 = np.nanmedian([inclin_vertical(P[f2], omb, q) for f2 in range(max(r['i_ini'], r['i_pico'] - 1), r['i_pico'] + 2)])
+            r['balanco_tronco'] = float(t0 - t1) if np.isfinite(t0) and np.isfinite(t1) else None
+            r['joelho_flex'] = 180 - ang2d(Pf, q, j, tz)
+            r['ombro_ext'] = 180 - ang2d(Pf, q, omb, cot)     # ângulo braço-tronco no topo da puxada
         elif ex == 'rosca':
             seg = slice(r['i_ini'], r['i_fim'] + 1)
             braco = [ang2d(P[f2], q, omb, cot) for f2 in range(seg.start, seg.stop)]
@@ -395,7 +407,7 @@ def checagens(D, E, ex, lado, reps):
 # ----------------------------------------------------------------------------- textos
 def textos(E, ex, res, aluno):
     reps = [r for r in res['reps']]
-    hoje = date.today().strftime('%d/%m/%Y')
+    hoje = res.get('data_txt') or date.today().strftime('%d/%m/%Y')
     if not reps:
         return 'Não contei repetições claras. Confira se o vídeo está de perfil e com o movimento completo.'
     mx = [r['max'] for r in reps]
@@ -432,6 +444,9 @@ def textos(E, ex, res, aluno):
     elif ex == 'flexao':
         qd = media([r['quadril'] for r in reps])
         L.append(f"Alinhamento do corpo no fundo: {'quadril caído' if qd and qd > 8 else 'quadril alto' if qd and qd < -8 else 'corpo alinhado'} ({fmt(qd)}°)")
+    elif ex == 'remada':
+        L.append(f"Tronco: {fmt(media([r['tronco'] for r in reps]))}° da vertical em média; tronco sobe em média {fmt(media([r['balanco_tronco'] for r in reps]))}° do início ao topo da puxada (acima de ~10° = impulso)")
+        L.append(f"Joelhos: {fmt(media([r['joelho_flex'] for r in reps]))}° de flexão")
     elif ex == 'rosca':
         L.append(f"Ombro (braço à frente do tronco): máx. médio {fmt(media([r['ombro_max'] for r in reps]))}°; balanço do tronco {fmt(media([r['balanco_tronco'] for r in reps]))}°")
     q = res['qualidade']
@@ -618,7 +633,7 @@ def comparar(dados, pasta_ant):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('video')
-    ap.add_argument('--exercicio', required=True, choices=EXERCICIOS)
+    ap.add_argument('--exercicio', required=True, choices=list(EXERCICIOS))
     ap.add_argument('--aluno', default='')
     ap.add_argument('--lado', choices=['esquerdo', 'direito'])
     ap.add_argument('--saida', default='analise')
@@ -627,6 +642,7 @@ def main():
     ap.add_argument('--sem-video', action='store_true')
     ap.add_argument('--altura', type=float, help='altura do aluno (m ou cm): liga a velocidade da barra em m/s')
     ap.add_argument('--ponto', choices=['barra', 'ombro', 'quadril'], help='ponto usado para a velocidade (padrão: barra/mão; ombro na flexão)')
+    ap.add_argument('--data', help='data do vídeo (dd/mm/aaaa), se não for hoje')
     ap.add_argument('--marca', default='Hugo Takeshiro · Fisioterapia', help='texto do rodapé do painel')
     a = ap.parse_args()
 
@@ -674,14 +690,14 @@ def main():
     vc = [r[chave_conc] for r in reps if not r['parcial'] and r[chave_conc]]
     perda_vel = (1 - media(vc[-2:]) / max(vc)) * 100 if len(vc) >= 3 else None
     res = dict(lado='esquerdo' if lado == 0 else 'direito', lado_i=lado, y=y, y_bruto=bruto, reps=reps, perda_vel=perda_vel, vel=vel,
-               ponto=ponto,
+               ponto=ponto, data_txt=a.data,
                qualidade=dict(nivel=nivel, motivos=motivos, vista=vista, razao_vista=r1(razao), deteccao_pct=det_pct,
                               saltos_removidos=n_saltos, lado_por=criterio, modelo=D['modelo'], fps=round(fps, 1)))
 
     msg = textos(E, a.exercicio, res, a.aluno)
     conc_nome = E['estende'] if E['estende'] == 'subida' else E['flexa']
-    extras = ('tronco', 'profundidade', 'joelho_frente_pe', 'calcanhar', 'joelho_flex', 'mao_desvio', 'quadril', 'ombro_max', 'balanco_tronco')
-    dados = dict(versao=2, exercicio=a.exercicio, nome_exercicio=E['nome'], aluno=a.aluno or None, data=date.today().isoformat(),
+    extras = ('ombro_ext', 'tronco', 'profundidade', 'joelho_frente_pe', 'calcanhar', 'joelho_flex', 'mao_desvio', 'quadril', 'ombro_max', 'balanco_tronco')
+    dados = dict(versao=2, exercicio=a.exercicio, nome_exercicio=E['nome'], aluno=a.aluno or None, data=(a.data or date.today().strftime('%d/%m/%Y')),
                  lado=res['lado'], junta=E['junta'], duracao_s=r1(D['t'][-1]), qualidade=res['qualidade'],
                  perda_velocidade_pct=r1(perda_vel), fase_concentrica=conc_nome,
                  reps=[{'max': r1(r['max']), 'amplitude': r1(r['amp']), 'parcial': bool(r['parcial']),

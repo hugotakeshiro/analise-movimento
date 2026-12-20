@@ -106,6 +106,8 @@ def alertas(ex, r):
         q = r.get('quadril') or 0
         if q > 10: a.append('quadril caiu')
         if q < -10: a.append('quadril alto')
+    elif ex == 'remada':
+        if (r.get('balanco_tronco') or 0) > 10: a.append('tronco subiu para puxar')
     elif ex == 'rosca':
         if (r.get('balanco_tronco') or 0) > 10: a.append('balanço do tronco')
         if (r.get('ombro_max') or 0) > 30: a.append('cotovelo foi para frente')
