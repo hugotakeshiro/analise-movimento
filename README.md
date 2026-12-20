@@ -16,6 +16,6 @@ Estimativa com uma câmera só: o ângulo pode errar de 3 a 11 graus e só é co
 - Contagem por picos com proeminência, com repetições parciais marcadas; fases de descida, pausa e subida; velocidade angular da fase concêntrica e perda de velocidade ao longo da série.
 - Segue uma pessoa só (a maior do vídeo), mesmo com outras pessoas ao fundo.
 - Lado escolhido pela profundidade (o mais perto da câmera); vista da câmera detectada (perfil, oblíqua, frente) com aviso de confiabilidade e ângulo 3D quando não está de perfil.
-- `chat/analisar.py`: versão para rodar fora do navegador, com vídeo anotado (esqueleto, arco do ângulo, trajetória), câmera lenta, CSV quadro a quadro, imagem do fundo da 1ª × última repetição e comparação com análise anterior.
+- `chat/analisar.py` + `chat/visual.py`: velocidade da barra em m/s (calibrada pela altura do aluno), perda de velocidade e "vídeo do treinador" com esqueleto e painel lateral. Versão para rodar fora do navegador, com vídeo anotado (esqueleto, arco do ângulo, trajetória), câmera lenta, CSV quadro a quadro, imagem do fundo da 1ª × última repetição e comparação com análise anterior.
 
 Referências de código aberto usadas como guia (nenhum código copiado): Kinovea (kinovea.org), Sports2D (Pagnon & Kim, 2024, *JOSS* 9(101):6849), FormCheck (github.com/ctsc/FormCheck), OpenCap (Uhlrich et al., 2023, *PLOS Comput Biol* 19(10):e1011462).

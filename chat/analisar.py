@@ -32,6 +32,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import visual
+
 AQUI = Path(__file__).resolve().parent
 REPO = 'https://github.com/hugotakeshiro/analise-movimento'
 MAX_SEG = 180
@@ -341,6 +344,11 @@ def achar_reps(t, y, fps):
         med = np.median([r['amp'] for r in reps])
         for r in reps:
             r['parcial'] = r['amp'] < 0.6 * med
+        # parcial no começo ou no fim costuma ser ajeitar a posição ou sair do quadro, não repetição
+        while reps and reps[-1]['parcial'] and len(reps) > 1:
+            reps.pop()
+        while reps and reps[0]['parcial'] and len(reps) > 1:
+            reps.pop(0)
     return reps, amp
 
 
@@ -397,8 +405,14 @@ def textos(E, ex, res, aluno):
          f"Flexão máx. do {E['junta']} (lado {res['lado']}): média {fmt(media(mx))}° (de {fmt(min(mx))}° a {fmt(max(mx))}°)",
          f"Tempo médio: {E['flexa']} {fmt(media([r['t_flex'] for r in reps]), 1)} s, pausa {fmt(media([r['t_pausa'] for r in reps]), 1)} s, "
          f"{E['estende']} {fmt(media([r['t_ext'] for r in reps]), 1)} s"]
-    if res['perda_vel'] is not None:
-        L.append(f"Velocidade na {conc_nome}: caiu {fmt(res['perda_vel'])}% da melhor repetição para a média das 2 últimas")
+    if res.get('vel'):
+        vm = [r.get('vmc') for r in reps]
+        L.append(f"Velocidade média {res['vel']['rotulo']} na {conc_nome} (m/s): " + ' | '.join(br_ for br_ in (fmt(v, 2) for v in vm)))
+        L.append(f"Percurso médio {res['vel']['rotulo']}: {fmt(media([r.get('desloc_cm') for r in reps]))} cm; pico de velocidade: {fmt(max([r.get('vpico') or 0 for r in reps]), 2)} m/s")
+        if res['vel']['perda'] is not None:
+            L.append(f"Perda de velocidade (repetição mais rápida → última): {fmt(res['vel']['perda'])}%")
+    elif res['perda_vel'] is not None:
+        L.append(f"Velocidade angular na {conc_nome}: caiu {fmt(res['perda_vel'])}% da melhor repetição para a média das 2 últimas")
     if ex == 'agacha':
         L.append(f"Tronco no fundo: {fmt(media([r['tronco'] for r in reps]))}° da vertical")
         pr = [r['profundidade'] for r in reps if r.get('profundidade') is not None]
@@ -444,13 +458,13 @@ def grafico(D, res, E, caminho):
                  fontsize=10, loc='left')
     ax.legend(loc='upper right', fontsize=8, frameon=False)
     chave = 'vel_ext' if E['estende'] == 'subida' else 'vel_flex'
-    vv = [r[chave] or 0 for r in reps]
+    vv = [(r.get('vmc') or 0) if res.get('vel') else (r[chave] or 0) for r in reps]
     if vv:
         bx.bar(range(1, len(vv) + 1), vv, color=['#bbbbbb' if r['parcial'] else '#2a9d8f' for r in reps])
         bx.axhline(max(vv) * 0.8, color='#c1121f', lw=1, ls='--')
         bx.text(len(vv) + 0.4, max(vv) * 0.8, '−20%', color='#c1121f', fontsize=8, va='center')
     bx.set_xlabel('repetição')
-    bx.set_ylabel('vel. concêntrica\n(°/s)')
+    bx.set_ylabel('vel. média barra\n(m/s)' if res.get('vel') else 'vel. concêntrica\n(°/s)')
     for a in (ax, bx):
         for s in ('top', 'right'):
             a.spines[s].set_visible(False)
@@ -506,7 +520,10 @@ def montagem_fundo(video, D, res, E, caminho):
         img = ler_quadro(video, D['t'][f], W, H)
         if img is None:
             return False
-        desenhar(img, D['p2'][f], D['vis'][f], cadeia, (54, 90, 255), esp, res['y'][f])
+        visual.esqueleto(img, D['p2'][f], D['vis'][f], res['lado_i'], visual.CORAL if r.get('alertas') else visual.LIMA, esp)
+        txt = f"{E['junta']}: {round(res['y'][f])} graus" if np.isfinite(res['y'][f]) else ''
+        cv2.putText(img, txt, (12, H - 20), cv2.FONT_HERSHEY_SIMPLEX, W / 700, (0, 0, 0), esp + 2, cv2.LINE_AA)
+        cv2.putText(img, txt, (12, H - 20), cv2.FONT_HERSHEY_SIMPLEX, W / 700, (255, 255, 255), max(1, esp - 1), cv2.LINE_AA)
         cv2.rectangle(img, (0, 0), (W, int(H * 0.07) + 10), (16, 20, 24), -1)
         cv2.putText(img, rot, (12, int(H * 0.05) + 4), cv2.FONT_HERSHEY_SIMPLEX, W / 800, (255, 255, 255), max(1, esp // 2), cv2.LINE_AA)
         pain.append(img)
@@ -564,7 +581,8 @@ def exportar_csv(D, res, caminho):
     t = D['t']
     with open(caminho, 'w', newline='', encoding='utf-8') as fh:
         w = csv.writer(fh, delimiter=';')
-        w.writerow(['tempo_s', 'flexao_bruta', 'flexao_filtrada', 'velocidade_graus_s', 'repeticao'])
+        vb = res.get('vel')
+        w.writerow(['tempo_s', 'flexao_bruta', 'flexao_filtrada', 'velocidade_graus_s', 'altura_barra_cm', 'vel_barra_m_s', 'repeticao'])
         vel = np.gradient(np.where(np.isnan(res['y']), 0, res['y']), t)
         rep_de = np.zeros(len(t), int)
         for k, r in enumerate(res['reps']):
@@ -573,7 +591,9 @@ def exportar_csv(D, res, caminho):
             b, y = res['y_bruto'][f], res['y'][f]
             w.writerow([f'{t[f]:.3f}'.replace('.', ','), '' if np.isnan(b) else f'{b:.1f}'.replace('.', ','),
                         '' if np.isnan(y) else f'{y:.1f}'.replace('.', ','),
-                        '' if np.isnan(y) else f'{vel[f]:.0f}', rep_de[f] or ''])
+                        '' if np.isnan(y) else f'{vel[f]:.0f}',
+                        '' if not vb or not np.isfinite(vb['h'][f]) else f"{vb['h'][f] * 100:.1f}".replace('.', ','),
+                        '' if not vb or not np.isfinite(vb['v'][f]) else f"{vb['v'][f]:.2f}".replace('.', ','), rep_de[f] or ''])
 
 
 def comparar(dados, pasta_ant):
@@ -603,6 +623,9 @@ def main():
     ap.add_argument('--lento', type=float, help='gera também vídeo em câmera lenta (ex.: 0.5 = metade da velocidade)')
     ap.add_argument('--comparar', help='pasta de uma análise anterior do mesmo aluno')
     ap.add_argument('--sem-video', action='store_true')
+    ap.add_argument('--altura', type=float, help='altura do aluno (m ou cm): liga a velocidade da barra em m/s')
+    ap.add_argument('--ponto', choices=['barra', 'ombro', 'quadril'], help='ponto usado para a velocidade (padrão: barra/mão; ombro na flexão)')
+    ap.add_argument('--marca', default='Hugo Takeshiro · Fisioterapia', help='texto do rodapé do painel')
     a = ap.parse_args()
 
     E = EXERCICIOS[a.exercicio]
@@ -619,6 +642,16 @@ def main():
     y = filtrar(limpo, fps)
     reps, amp = achar_reps(D['t'], y, fps)
     checagens(D, E, a.exercicio, lado, reps)
+    for r in reps:
+        r['alertas'] = visual.alertas(a.exercicio, r)
+    limpeza = lambda serie, minimo: visual.limpar(serie, fps, hampel, preencher, filtrar, minimo)
+    ao_vivo = visual.series_ao_vivo(D, lado, ang2d, inclin_vertical, limpeza)
+    ponto = a.ponto or ('ombro' if a.exercicio == 'flexao' else 'barra')
+    ponto_id = {'barra': PUN, 'ombro': OMB, 'quadril': QUA}[ponto][lado]
+    altura = (a.altura / 100 if a.altura and a.altura > 3 else a.altura)
+    vel = visual.velocidade(D, E, lado, reps, altura, ponto_id, limpeza) if altura else None
+    if vel:
+        vel['rotulo'], vel['curto'] = {'barra': ('da carga', 'carga') if a.exercicio == 'rosca' else ('da barra/carga', 'barra'), 'ombro': ('do ombro', 'ombro'), 'quadril': ('do quadril', 'quadril')}[ponto]
 
     det_pct = round(100 * float(np.mean(~np.isnan(bruto))))
     nivel = 'alta'
@@ -638,7 +671,8 @@ def main():
     chave_conc = 'vel_ext' if E['estende'] == 'subida' else 'vel_flex'
     vc = [r[chave_conc] for r in reps if not r['parcial'] and r[chave_conc]]
     perda_vel = (1 - media(vc[-2:]) / max(vc)) * 100 if len(vc) >= 3 else None
-    res = dict(lado='esquerdo' if lado == 0 else 'direito', lado_i=lado, y=y, y_bruto=bruto, reps=reps, perda_vel=perda_vel,
+    res = dict(lado='esquerdo' if lado == 0 else 'direito', lado_i=lado, y=y, y_bruto=bruto, reps=reps, perda_vel=perda_vel, vel=vel,
+               ponto=ponto,
                qualidade=dict(nivel=nivel, motivos=motivos, vista=vista, razao_vista=r1(razao), deteccao_pct=det_pct,
                               saltos_removidos=n_saltos, lado_por=criterio, modelo=D['modelo'], fps=round(fps, 1)))
 
@@ -651,7 +685,11 @@ def main():
                  reps=[{'max': r1(r['max']), 'amplitude': r1(r['amp']), 'parcial': bool(r['parcial']),
                         E['flexa']: r1(r['t_flex']), 'pausa': r1(r['t_pausa']), E['estende']: r1(r['t_ext']),
                         'vel_concentrica': r1(r[chave_conc]), 'inicio_s': r1(r['ini']), 'fim_s': r1(r['fim']),
-                        **{k: r1(r[k]) for k in extras if k in r}} for r in reps],
+                        **{k: r1(r[k]) for k in extras if k in r},
+                        **({'percurso_cm': r1(r.get('desloc_cm')), 'vel_media_barra_m_s': None if r.get('vmc') is None else round(r['vmc'], 2),
+                            'vel_pico_barra_m_s': None if r.get('vpico') is None else round(r['vpico'], 2)} if vel else {}),
+                        'alertas': r['alertas']} for r in reps],
+                 velocidade_barra=dict(ponto=ponto, altura_m=altura, calibracao=vel['calib'], perda_pct=r1(vel['perda'])) if vel else None,
                  resumo=msg)
     if a.comparar:
         try:
@@ -666,9 +704,9 @@ def main():
         grafico(D, res, E, saida / 'grafico.png')
     montagem_fundo(a.video, D, res, E, saida / 'fundo_1_vs_ultima.jpg')
     if not a.sem_video:
-        video_anotado(a.video, D, res, E, saida / 'video_anotado.mp4')
+        visual.video_treinador(a.video, D, res, E, a.exercicio, ao_vivo, vel, ponto_id, saida / 'video_anotado.mp4', marca=a.marca)
         if a.lento:
-            video_anotado(a.video, D, res, E, saida / 'video_lento.mp4', lento=a.lento)
+            visual.video_treinador(a.video, D, res, E, a.exercicio, ao_vivo, vel, ponto_id, saida / 'video_lento.mp4', lento=a.lento, marca=a.marca)
     print(msg)
     q = res['qualidade']
     print(f"\n[qualidade {q['nivel']}; vista {q['vista']} ({q['razao_vista']}); lado por {q['lado_por']}; "
